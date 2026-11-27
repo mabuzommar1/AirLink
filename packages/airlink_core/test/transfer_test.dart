@@ -1,0 +1,203 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'package:airlink_core/airlink_core.dart';
+import 'package:crypto/crypto.dart';
+import 'package:test/test.dart';
+import 'support.dart';
+
+void main() {
+  late Directory temp;
+  late Identity identity;
+  setUpAll(() async {
+    temp = await Directory.systemTemp.createTemp('airlink-test-');
+    identity = await Identity.load(Directory('${temp.path}/identity'));
+  });
+  tearDownAll(() => temp.delete(recursive: true));
+
+  test('rejects traversal, absolute, reserved and Windows unsafe paths', () {
+    for (final name in [
+      '../x',
+      '/root',
+      'a/../../x',
+      'C:\\x',
+      'a//b',
+      'NUL.txt',
+      'x.',
+      'x ',
+      'x\u0000',
+    ]) {
+      expect(() => safeRelativePath(name), throwsFormatException, reason: name);
+    }
+    expect(safeRelativePath('رحلة/صورة.jpg'), 'رحلة/صورة.jpg');
+  });
+  test('adaptive window is bounded and backs off on failure', () {
+    final w = AdaptiveWindow();
+    for (var i = 1; i < 40; i++) {
+      w.sample(i * 100);
+      expect(w.workers, inInclusiveRange(1, 4));
+    }
+    w.sample(0, failed: true);
+    expect(w.workers, lessThanOrEqualTo(2));
+  });
+  test(
+    'storage quota and actual free space are enforced before receipt',
+    () async {
+      final f = FileOffer(name: 'space.bin', size: 10, digest: '1' * 64);
+      final quota = TransferStore(Directory('${temp.path}/quota'), quota: 19);
+      await quota.initialize();
+      await expectLater(quota.prepare(f), throwsA(isA<FileSystemException>()));
+      final disk = TransferStore(
+        Directory('${temp.path}/disk'),
+        freeSpace: () async => 10,
+      );
+      await disk.initialize();
+      await expectLater(disk.prepare(f), throwsA(isA<FileSystemException>()));
+    },
+  );
+  test(
+    'concurrent files with the same name never overwrite each other',
+    () async {
+      final store = TransferStore(Directory('${temp.path}/collisions'));
+      await store.initialize();
+      final a = FileOffer(
+        name: 'same.txt',
+        size: 1,
+        digest: sha256.convert([1]).toString(),
+      );
+      final b = FileOffer(
+        name: 'same.txt',
+        size: 1,
+        digest: sha256.convert([2]).toString(),
+      );
+      await store.prepare(a);
+      await store.prepare(b);
+      await store.writeChunk(a.id, 0, Stream.value([1]));
+      await store.writeChunk(b.id, 0, Stream.value([2]));
+      final saved = await Future.wait([store.finish(a.id), store.finish(b.id)]);
+      expect(saved[0].path, isNot(saved[1].path));
+      expect(await saved[0].readAsBytes(), [1]);
+      expect(await saved[1].readAsBytes(), [2]);
+    },
+  );
+  test(
+    'atomic partial survives restart; truncated and corrupt chunks fail',
+    () async {
+      final root = Directory('${temp.path}/resume');
+      var store = TransferStore(root);
+      await store.initialize();
+      final bytes = utf8.encode('resumable data');
+      final offer = FileOffer(
+        name: 'folder/hello.txt',
+        size: bytes.length,
+        digest: sha256.convert(bytes).toString(),
+      );
+      await store.prepare(offer);
+      await expectLater(
+        store.writeChunk(offer.id, 0, Stream.value([1])),
+        throwsFormatException,
+      );
+      expect(await store.completed(offer.id), isEmpty);
+      await store.writeChunk(offer.id, 0, Stream.value(bytes));
+      store = TransferStore(root);
+      await store.initialize();
+      expect(await store.completed(offer.id), [0]);
+      final output = await store.finish(offer.id);
+      expect(await output.readAsBytes(), bytes);
+      await store.prepare(offer);
+      await store.writeChunk(offer.id, 0, Stream.value(bytes));
+      expect((await store.finish(offer.id)).path, output.path); // deduplication
+      final bad = FileOffer(name: 'bad.bin', size: 2, digest: '0' * 64);
+      await store.prepare(bad);
+      await store.writeChunk(bad.id, 0, Stream.value([1, 2]));
+      await expectLater(store.finish(bad.id), throwsFormatException);
+      expect(await store.completed(bad.id), isEmpty);
+    },
+  );
+
+  test(
+    'TLS pairing, push/pull, restart resume, empty file, integrity and authorization',
+    () async {
+      final root = Directory('${temp.path}/server');
+      final store = TransferStore(root);
+      final server = AirLinkServer(
+        identity: identity,
+        store: store,
+        name: 'Test host',
+        approvePair: (_) async => true,
+      );
+      await server.start(port: 0, address: InternetAddress.loopbackIPv6);
+      final link = await testLink(
+        Uri.parse('https://[::1]:${server.port}'),
+        identity,
+      );
+      final client = AirLinkClient(link);
+      if (link.fingerprint == identity.fingerprint) {
+        expect(
+          (await PeerLink.inspect(link.uri)).fingerprint,
+          identity.fingerprint,
+        );
+      }
+      addTearDown(() async {
+        client.close();
+        await server.close();
+      });
+      await expectLater(client.files(), throwsA(isA<HttpException>()));
+      await expectLater(client.pair('wrong'), throwsA(isA<HttpException>()));
+      expect(await client.pair(server.code), 'Test host');
+      final source = File('${temp.path}/source.bin');
+      final random = Random(42);
+      await source.writeAsBytes(
+        List<int>.generate(chunkSize * 3 + 123, (_) => random.nextInt(256)),
+      );
+      final shared = await server.share(source, relativeName: 'photo/data.bin');
+      final metadata = (await client.files()).single;
+      expect(metadata.digest, shared.offer.digest);
+      final ticket = await client.json('POST', '/v1/files/${metadata.id}/ticket') as Map;
+      final sessionToken = client.token;
+      client.token = 'ticket:${ticket['ticket']}:/v1/files/${metadata.id}';
+      await expectLater(client.files(), throwsA(isA<HttpException>()));
+      client.token = sessionToken;
+      // Preseed one chunk, modeling an interrupted transfer / app restart.
+      await store.prepare(metadata);
+      await store.writeChunk(metadata.id, 0, source.openRead(0, chunkSize));
+      final samples = <TransferProgress>[];
+      await client.upload(source, metadata, onProgress: samples.add);
+      expect(await hashFile('${root.path}/photo/data.bin'), metadata.digest);
+      expect(samples.first.done, chunkSize);
+      final downloadStore = TransferStore(Directory('${temp.path}/downloads'));
+      await downloadStore.initialize();
+      final downloaded = await client.download(metadata, downloadStore);
+      expect(await hashFile(downloaded.path), metadata.digest);
+      final empty = File('${temp.path}/empty.txt');
+      await empty.writeAsBytes([]);
+      final emptyShared = await server.share(empty);
+      await client.upload(empty, emptyShared.offer);
+      expect(await File('${root.path}/empty.txt').length(), 0);
+      final wrong = AirLinkClient(PeerLink(link.uri, '0' * 64));
+      await expectLater(wrong.pair(server.code), throwsA(anything));
+      wrong.close();
+      if (link.fingerprint != identity.fingerprint) {
+        final original = AirLinkClient(
+          PeerLink(link.uri, identity.fingerprint),
+        );
+        await expectLater(
+          original.pair(server.code),
+          throwsA(isA<HandshakeException>()),
+        );
+        original.close();
+      }
+      final hostile = HttpClient(
+        context: SecurityContext(withTrustedRoots: false),
+      )..badCertificateCallback = (_, _, _) => true;
+      final req = await hostile.postUrl(link.uri.resolve('/v1/pair'));
+      req.headers.set('Origin', 'https://evil.invalid');
+      req.write('{}');
+      final res = await req.close();
+      expect(res.statusCode, 403);
+      await res.drain<void>();
+      hostile.close();
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+}

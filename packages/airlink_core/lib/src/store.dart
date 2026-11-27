@@ -1,0 +1,216 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:path/path.dart' as p;
+import 'identity.dart';
+import 'model.dart';
+
+/// Atomic chunk commits survive process restarts. No complete file enters RAM.
+class TransferStore {
+  TransferStore(
+    this.root, {
+    this.quota = 20 * 1024 * 1024 * 1024,
+    this.freeSpace,
+  });
+  final Directory root;
+  final int quota;
+  final Future<int?> Function()? freeSpace;
+  final Map<String, FileOffer> _offers = {};
+  final Map<String, Future<void>> _locks = {};
+  final Set<String> _activeChunks = {};
+  final Map<String, Set<int>> _done = {};
+  Directory get _partial => Directory(p.join(root.path, '.airlink-partials'));
+  Directory _dir(String id) => Directory(p.join(_partial.path, id));
+  File _chunk(String id, int index) =>
+      File(p.join(_dir(id).path, '$index.chunk'));
+  File _meta(String id) => File(p.join(_dir(id).path, 'offer.json'));
+
+  Future<void> initialize() async {
+    await root.create(recursive: true);
+    await _partial.create(recursive: true);
+    await for (final e in _partial.list()) {
+      if (e is! Directory) continue;
+      try {
+        final offer = FileOffer.fromJson(
+          jsonDecode(await File(p.join(e.path, 'offer.json')).readAsString())
+              as Map<String, dynamic>,
+        );
+        if (p.basename(e.path) == offer.id) {
+          _offers[offer.id] = offer;
+          await for (final file in e.list(followLinks: false)) {
+            if (file is File && file.path.endsWith('.tmp')) await file.delete();
+          }
+          await completed(offer.id);
+        }
+      } catch (_) {
+        /* Incomplete metadata is never trusted. */
+      }
+    }
+  }
+
+  Future<T> _locked<T>(String id, Future<T> Function() body) async {
+    final previous = _locks[id] ?? Future<void>.value();
+    final completer = bodyAfter(previous, body);
+    final tail = completer.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    _locks[id] = tail;
+    try {
+      return await completer;
+    } finally {
+      if (identical(_locks[id], tail)) _locks.remove(id);
+    }
+  }
+
+  Future<T> bodyAfter<T>(
+    Future<void> previous,
+    Future<T> Function() body,
+  ) async {
+    await previous;
+    return body();
+  }
+
+  Future<void> prepare(FileOffer offer) => _locked('prepare', () async {
+    if (!_offers.containsKey(offer.id)) {
+      final reserved = _offers.values.fold<int>(0, (sum, f) => sum + f.size);
+      // Finalization briefly needs a second copy; retain a safety allowance.
+      if (offer.size * 2 + reserved * 2 > quota) {
+        throw const FileSystemException(
+          'Receive storage allowance exceeded. Free space or increase the limit.',
+        );
+      }
+      if (_offers.length >= 200) {
+        throw const FileSystemException('Too many unfinished files');
+      }
+      final available = await freeSpace?.call();
+      if (available != null &&
+          offer.size * 2 + reserved + 64 * 1024 * 1024 > available) {
+        throw const FileSystemException(
+          'Not enough free space for safe receipt and verification.',
+        );
+      }
+      await _dir(offer.id).create(recursive: true);
+      await _meta(
+        offer.id,
+      ).writeAsString(jsonEncode(offer.toJson()), flush: true);
+      _offers[offer.id] = offer;
+    }
+  });
+
+  FileOffer offer(String id) =>
+      _offers[id] ?? (throw const FormatException('Unknown transfer'));
+  Future<List<int>> completed(String id) async {
+    final f = offer(id);
+    if (_done.containsKey(id)) return _done[id]!.toList()..sort();
+    final done = <int>{};
+    await for (final chunk in _dir(id).list(followLinks: false)) {
+      if (chunk is! File || !chunk.path.endsWith('.chunk')) continue;
+      final i = int.tryParse(p.basenameWithoutExtension(chunk.path));
+      if (i != null &&
+          i >= 0 &&
+          i < f.chunks &&
+          await chunk.length() == f.lengthOf(i)) {
+        done.add(i);
+      }
+    }
+    _done[id] = done;
+    return done.toList()..sort();
+  }
+
+  Future<void> writeChunk(
+    String id,
+    int index,
+    Stream<List<int>> stream,
+  ) async {
+    final f = offer(id);
+    final expected = f.lengthOf(index);
+    final lock = '$id/$index';
+    if (!_activeChunks.add(lock)) {
+      throw const FormatException('Chunk already in flight');
+    }
+    final tmp = File('${_chunk(id, index).path}.${randomToken(6)}.tmp');
+    IOSink? sink;
+    try {
+      var bytes = 0;
+      sink = tmp.openWrite();
+      await sink.addStream(
+        stream.map((data) {
+          bytes += data.length;
+          if (bytes > expected) {
+            throw const FormatException('Chunk exceeds declared size');
+          }
+          return data;
+        }),
+      );
+      await sink.close();
+      sink = null;
+      if (bytes != expected) throw const FormatException('Truncated chunk');
+      final target = _chunk(id, index);
+      if (await target.exists()) await target.delete();
+      await tmp.rename(target.path);
+      (_done[id] ??= {}).add(index);
+    } finally {
+      await sink?.close();
+      if (await tmp.exists()) await tmp.delete();
+      _activeChunks.remove(lock);
+    }
+  }
+
+  Future<File> finish(String id) => _locked('finalize', () async {
+    final f = offer(id);
+    if (_activeChunks.any((key) => key.startsWith('$id/'))) {
+      throw const FormatException('Chunks still in flight');
+    }
+    if ((await completed(id)).length != f.chunks) {
+      throw const FormatException('Missing chunks');
+    }
+    final assembled = File(p.join(_dir(id).path, 'assembled.tmp'));
+    final sink = assembled.openWrite();
+    try {
+      for (var i = 0; i < f.chunks; i++) {
+        await sink.addStream(_chunk(id, i).openRead());
+      }
+      await sink.close();
+      if (await hashFile(assembled.path) != f.digest) {
+        // Invalid bytes must not become permanent "completed" chunks.
+        for (var i = 0; i < f.chunks; i++) {
+          await _chunk(id, i).delete();
+        }
+        _done.remove(id);
+        throw const FormatException(
+          'SHA-256 mismatch. Retry to resend the file.',
+        );
+      }
+      final target = File(
+        p.joinAll([root.path, ...safeRelativePath(f.name).split('/')]),
+      );
+      await target.parent.create(recursive: true);
+      // Never overwrite. Same hash is idempotent; a name collision gets a suffix.
+      var destination = target;
+      var suffix = 1;
+      while (await destination.exists()) {
+        if (await hashFile(destination.path) == f.digest) {
+          await _dir(id).delete(recursive: true);
+          _offers.remove(id);
+          _done.remove(id);
+          return destination;
+        }
+        destination = File(
+          p.join(
+            target.parent.path,
+            '${p.basenameWithoutExtension(target.path)} ($suffix)${p.extension(target.path)}',
+          ),
+        );
+        suffix++;
+      }
+      await assembled.rename(destination.path);
+      await _dir(id).delete(recursive: true);
+      _offers.remove(id);
+      _done.remove(id);
+      return destination;
+    } catch (_) {
+      await sink.close();
+      rethrow;
+    }
+  });
+}

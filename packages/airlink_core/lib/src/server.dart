@@ -1,0 +1,364 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'model.dart';
+import 'identity.dart';
+import 'store.dart';
+
+typedef PairApproval = Future<bool> Function(String address);
+
+class SharedFile {
+  SharedFile(this.offer, this.file);
+  final FileOffer offer;
+  final File file;
+}
+
+class AirLinkServer {
+  AirLinkServer({
+    required this.identity,
+    required this.store,
+    required this.name,
+    required this.approvePair,
+    this.browserPage = '',
+    this.onReceived,
+    this.onProgress,
+  });
+  final Identity identity;
+  final TransferStore store;
+  final String name, browserPage;
+  final PairApproval approvePair;
+  final void Function(File file)? onReceived;
+  final void Function(TransferProgress progress)? onProgress;
+  final Map<String, Stopwatch> _receiveTimers = {};
+  final Map<String, int> _resumeBytes = {};
+  final Map<String, SharedFile> shared = {};
+  final Map<String, DateTime> _tokens = {};
+  final Map<String, DateTime> _tickets = {};
+  final Map<String, List<DateTime>> _attempts = {};
+  final Set<String> _pairPending = {};
+  final Map<String, String> _completed = {};
+  final Map<String, String> _owners = {};
+  HttpServer? _server;
+  int _activeUploads = 0;
+  String code = '';
+  DateTime _codeExpires = DateTime.now();
+  int get port => _server!.port;
+  void rotateCode() {
+    code = (Random.secure().nextInt(900000) + 100000).toString();
+    _codeExpires = DateTime.now().add(const Duration(minutes: 10));
+  }
+
+  Future<void> start({int port = 53317, InternetAddress? address}) async {
+    await store.initialize();
+    rotateCode();
+    _server = await HttpServer.bindSecure(
+      address ?? InternetAddress.anyIPv4,
+      port,
+      identity.context,
+    );
+    _server!.idleTimeout = const Duration(seconds: 30);
+    _server!.listen((r) {
+      unawaited(_handle(r));
+    });
+  }
+
+  Future<void> close() async {
+    await _server?.close(force: true);
+    _tokens.clear();
+    _tickets.clear();
+  }
+
+  Future<SharedFile> share(File file, {String? relativeName}) async {
+    final offer = FileOffer(
+      name: relativeName ?? file.uri.pathSegments.last,
+      size: await file.length(),
+      digest: await hashFile(file.path),
+    );
+    final entry = SharedFile(offer, file);
+    shared[offer.id] = entry;
+    return entry;
+  }
+
+  Future<Map<String, dynamic>> _body(HttpRequest request) async {
+    final bytes = <int>[];
+    await for (final chunk in request.timeout(const Duration(seconds: 20))) {
+      bytes.addAll(chunk);
+      if (bytes.length > 16 * 1024) {
+        throw const FormatException('Metadata too large');
+      }
+    }
+    return jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+  }
+
+  void _json(HttpRequest r, Object value, [int status = 200]) {
+    r.response.statusCode = status;
+    r.response.headers.contentType = ContentType.json;
+    r.response.write(jsonEncode(value));
+  }
+
+  Future<void> _handle(HttpRequest r) async {
+    final res = r.response;
+    try {
+      res.headers.set('Cache-Control', 'no-store');
+      res.headers.set('X-Content-Type-Options', 'nosniff');
+      res.headers.set('Referrer-Policy', 'no-referrer');
+      res.headers.set('X-Frame-Options', 'DENY');
+      // Same-origin browser gateway only: no permissive CORS or plaintext API.
+      final origin = r.headers.value('origin');
+      if (origin != null && origin != 'https://${r.headers.host}') {
+        _json(r, {'error': 'Cross-origin request denied'}, 403);
+        return;
+      }
+      final path = r.uri.pathSegments;
+      if (r.uri.path == '/' && r.method == 'GET') {
+        res.headers.contentType = ContentType.html;
+        res.headers.set(
+          'Content-Security-Policy',
+          "default-src 'self'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        );
+        res.write(browserPage);
+        return;
+      }
+      if (r.uri.path == '/v1/info' && r.method == 'GET') {
+        _json(r, {
+          'name': name,
+          'protocol': 1,
+          'fingerprint': identity.fingerprint,
+        });
+        return;
+      }
+      if (r.uri.path == '/v1/pair' && r.method == 'POST') {
+        final ip = r.connectionInfo?.remoteAddress.address ?? 'unknown';
+        final now = DateTime.now();
+        _attempts.removeWhere(
+          (_, entries) =>
+              entries.every((t) => now.difference(t).inMinutes >= 1),
+        );
+        if (_attempts.length >= 256 && !_attempts.containsKey(ip)) {
+          _json(r, {'error': 'Try again later'}, 429);
+          return;
+        }
+        final attempts = _attempts.putIfAbsent(ip, () => []);
+        attempts.removeWhere((t) => now.difference(t).inMinutes >= 1);
+        if (attempts.length >= 5 ||
+            _pairPending.length >= 3 ||
+            _pairPending.contains(ip)) {
+          _json(r, {
+            'error': 'Too many pairing attempts. Wait one minute.',
+          }, 429);
+          return;
+        }
+        attempts.add(now);
+        final data = await _body(r);
+        if (now.isAfter(_codeExpires) || data['code'] != code) {
+          _json(r, {'error': 'Incorrect or expired code'}, 403);
+          return;
+        }
+        _pairPending.add(ip);
+        bool accepted;
+        try {
+          accepted = await approvePair(
+            ip,
+          ).timeout(const Duration(seconds: 45), onTimeout: () => false);
+        } finally {
+          _pairPending.remove(ip);
+        }
+        if (!accepted) {
+          _json(r, {'error': 'Pairing declined'}, 403);
+          return;
+        }
+        _tokens.removeWhere((_, expiry) => now.isAfter(expiry));
+        if (_tokens.length >= 16) {
+          _json(r, {
+            'error': 'Session limit reached. Restart receive mode.',
+          }, 429);
+          return;
+        }
+        final token = randomToken();
+        _tokens[token] = now.add(const Duration(hours: 12));
+        _json(r, {'token': token, 'name': name});
+        return;
+      }
+      final token = (r.headers.value('authorization') ?? '').replaceFirst(
+        'Bearer ',
+        '',
+      );
+      // Browser download links use a short-lived one-use ticket, never session tokens.
+      final ticket = r.uri.queryParameters['ticket'];
+      final ticketKey = ticket == null ? '' : 'ticket:$ticket:${r.uri.path}';
+      final ticketExpiry = ticket == null ? null : _tickets.remove(ticketKey);
+      if ((_tokens[token] == null || DateTime.now().isAfter(_tokens[token]!)) &&
+          (r.method != 'GET' ||
+              ticketExpiry == null ||
+              DateTime.now().isAfter(ticketExpiry))) {
+        _json(r, {'error': 'Pair first'}, 401);
+        return;
+      }
+      if (r.uri.path == '/v1/files' && r.method == 'GET') {
+        _json(r, shared.values.map((e) => e.offer.toJson()).toList());
+        return;
+      }
+      if (path.length == 4 &&
+          path[0] == 'v1' &&
+          path[1] == 'files' &&
+          path[3] == 'ticket' &&
+          r.method == 'POST') {
+        if (!shared.containsKey(path[2])) {
+          _json(r, {'error': 'File no longer shared'}, 404);
+          return;
+        }
+        final t = randomToken();
+        _tickets.removeWhere((_, expires) => DateTime.now().isAfter(expires));
+        if (_tickets.length >= 256) { _json(r, {'error': 'Receiver busy'}, 429); return; }
+        _tickets['ticket:$t:/v1/files/${path[2]}'] = DateTime.now().add(
+          const Duration(seconds: 30),
+        );
+        _json(r, {'ticket': t});
+        return;
+      }
+      if (path.length == 3 &&
+          path[0] == 'v1' &&
+          path[1] == 'files' &&
+          r.method == 'GET') {
+        final f = shared[path[2]];
+        if (f == null || !await f.file.exists()) {
+          _json(r, {'error': 'File no longer available'}, 404);
+          return;
+        }
+        if (await f.file.length() != f.offer.size) {
+          _json(r, {'error': 'Source file changed. Select it again.'}, 409);
+          return;
+        }
+        var start = 0, end = f.offer.size;
+        final range = r.headers.value('range');
+        if (range != null) {
+          final match = RegExp(r'^bytes=(\d+)-(\d+)$').firstMatch(range);
+          if (match == null) {
+            _json(r, {'error': 'Unsupported range'}, 416);
+            return;
+          }
+          start = int.parse(match[1]!);
+          end = int.parse(match[2]!) + 1;
+          if (start >= end || end > f.offer.size) {
+            _json(r, {'error': 'Invalid range'}, 416);
+            return;
+          }
+          res.statusCode = 206;
+          res.headers.set(
+            'Content-Range',
+            'bytes $start-${end - 1}/${f.offer.size}',
+          );
+        }
+        res.headers.set('Accept-Ranges', 'bytes');
+        res.headers.set(
+          'Content-Disposition',
+          "attachment; filename*=UTF-8''${Uri.encodeComponent(f.offer.name.split('/').last)}",
+        );
+        res.headers.contentType = ContentType.binary;
+        res.contentLength = end - start;
+        await res.addStream(f.file.openRead(start, end));
+        return;
+      }
+      if (r.uri.path == '/v1/uploads' && r.method == 'POST') {
+        final f = FileOffer.fromJson(await _body(r));
+        if (_completed.containsKey(f.id)) {
+          _json(r, {'id': f.id, 'complete': true});
+          return;
+        }
+        if (_owners.containsKey(f.id) && _owners[f.id] != token) {
+          // Resume after a new pairing is allowed only by an explicit new offer;
+          // chunks are content-addressed and are verified before publication.
+          _owners[f.id] = token;
+        }
+        await store.prepare(f);
+        _owners[f.id] = token;
+        final completed = await store.completed(f.id);
+        _receiveTimers[f.id] = Stopwatch()..start();
+        _resumeBytes[f.id] = completed.fold<int>(
+          0,
+          (s, i) => s + f.lengthOf(i),
+        );
+        _json(r, {'id': f.id, 'completed': completed, 'complete': false});
+        return;
+      }
+      if (path.length >= 3 && path[0] == 'v1' && path[1] == 'uploads') {
+        final id = path[2];
+        if (_owners[id] != token) {
+          _json(r, {'error': 'Offer required for this session'}, 403);
+          return;
+        }
+        if (path.length == 4 && path[3] == 'finish' && r.method == 'POST') {
+          final already = _completed[id];
+          if (already != null) {
+            _json(r, {'saved': already});
+            return;
+          }
+          final file = await store.finish(id);
+          _completed[id] = file.uri.pathSegments.last;
+          if (_completed.length > 1000) {
+            _completed.remove(_completed.keys.first);
+          }
+          onReceived?.call(file);
+          _receiveTimers.remove(id);
+          _resumeBytes.remove(id);
+          _json(r, {'saved': file.uri.pathSegments.last});
+          return;
+        }
+        if (path.length == 4 && r.method == 'PUT') {
+          if (_activeUploads >= 8) {
+            _json(r, {'error': 'Receiver busy'}, 429);
+            return;
+          }
+          final index = int.tryParse(path[3]);
+          if (index == null) throw const FormatException('Invalid chunk');
+          _activeUploads++;
+          try {
+            await store.writeChunk(
+              id,
+              index,
+              r.timeout(const Duration(seconds: 30)),
+            );
+          } finally {
+            _activeUploads--;
+          }
+          final f = store.offer(id);
+          final done = (await store.completed(
+            id,
+          )).fold<int>(0, (s, i) => s + f.lengthOf(i));
+          final elapsed =
+              (_receiveTimers[id]?.elapsedMicroseconds ?? 1) / 1000000;
+          onProgress?.call(
+            TransferProgress(
+              f.name,
+              done,
+              f.size,
+              (done - (_resumeBytes[id] ?? 0)) / max(.001, elapsed),
+              _activeUploads + 1,
+            ),
+          );
+          _json(r, {'ok': true});
+          return;
+        }
+      }
+      _json(r, {'error': 'Not found'}, 404);
+    } on FileSystemException {
+      _json(r, {
+        'error':
+            'Storage unavailable or receive limit exceeded. Check free space and retry.',
+      }, 507);
+    } on FormatException catch (e) {
+      _json(r, {'error': e.message}, 400);
+    } on RangeError {
+      _json(r, {'error': 'Invalid chunk index'}, 400);
+    } catch (_) {
+      try {
+        _json(r, {'error': 'Transfer interrupted. Retry to resume.'}, 500);
+      } catch (_) {}
+    } finally {
+      try {
+        await res.close();
+      } catch (_) {}
+    }
+  }
+}
