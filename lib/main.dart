@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'controller.dart';
+import 'airlink_picker.dart';
 
 const neon = Color(0xFFB2FF40),
     ink = Color(0xFF080B08),
@@ -391,6 +392,15 @@ class _AirLinkHomeState extends State<AirLinkHome> {
       ),
     ),
   );
+  Future<void> chooseFiles() async {
+    final files = await Navigator.of(context).push<List<PickerFile>>(
+      MaterialPageRoute(builder: (_) => AirLinkPicker(arabic: c.arabic)),
+    );
+    if (files != null && files.isNotEmpty && mounted) {
+      await c.pick(pathsOverride: files.map((f) => (f.path, f.name)).toList());
+    }
+  }
+
   Widget home() => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
@@ -412,7 +422,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
             Icons.north_east_rounded,
             tr('Send files', 'إرسال الملفات'),
             tr('Choose. Connect. Send.', 'اختر. اتصل. أرسل.'),
-            () => c.pick(),
+            () => chooseFiles(),
             true,
           );
           final receive = action(
@@ -519,7 +529,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
         runSpacing: 12,
         children: [
           FilledButton.icon(
-            onPressed: c.busy || !c.ready ? null : () => c.pick(),
+            onPressed: c.busy || !c.ready ? null : () => chooseFiles(),
             icon: const Icon(Icons.add),
             label: Text(tr('Add files', 'إضافة ملفات')),
           ),

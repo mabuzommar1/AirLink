@@ -288,7 +288,7 @@ class AirLinkController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> pick({bool folder = false}) async {
+  Future<void> pick({bool folder = false, List<(String, String)>? pathsOverride}) async {
     if (busy) return;
     busy = true;
     notifyListeners();
@@ -296,7 +296,11 @@ class AirLinkController extends ChangeNotifier {
       await host();
       if (server == null) return;
       final paths = <(File, String)>[];
-      if (folder) {
+      if (pathsOverride != null) {
+        for (final (path, name) in pathsOverride) {
+          paths.add((File(path), name));
+        }
+      } else if (folder) {
         final directoryUri = await FilePicker.pickDirectory();
         if (directoryUri == null) return;
         if (directoryUri.scheme != 'file') {

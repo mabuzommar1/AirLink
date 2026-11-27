@@ -1,0 +1,229 @@
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:path/path.dart' as p;
+
+class PickerFile {
+  const PickerFile(this.path, this.name, this.size, {this.id, this.category});
+  final String path, name;
+  final int size;
+  final String? id, category;
+  String get key => id ?? path;
+  String get kind {
+    if (category != null) return category!;
+    final ext = p.extension(name).toLowerCase();
+    if (['.apk', '.apks', '.xapk'].contains(ext)) return 'apps';
+    if (['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.bmp'].contains(ext)) return 'photos';
+    if (['.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v'].contains(ext)) return 'videos';
+    if (['.mp3', '.wav', '.aac', '.ogg', '.flac', '.m4a'].contains(ext)) return 'music';
+    if (['.pdf', '.doc', '.docx', '.txt', '.xls', '.xlsx', '.ppt', '.pptx', '.csv', '.rtf'].contains(ext)) return 'documents';
+    return 'other';
+  }
+}
+
+class AirLinkPicker extends StatefulWidget {
+  const AirLinkPicker({super.key, required this.arabic});
+  final bool arabic;
+  @override
+  State<AirLinkPicker> createState() => _AirLinkPickerState();
+}
+
+class _AirLinkPickerState extends State<AirLinkPicker> {
+  static const channel = MethodChannel('app.airlink.airlink/picker');
+  static const green = Color(0xFFB2FF40), panel = Color(0xFF171C16);
+  final items = <String, PickerFile>{};
+  final chosen = <String, PickerFile>{};
+  final search = TextEditingController();
+  String tab = 'all';
+  bool loading = true, preparing = false;
+  String? error;
+  String tr(String en, String ar) => widget.arabic ? ar : en;
+
+  @override
+  void initState() {
+    super.initState();
+    load(request: true);
+  }
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  Future<void> load({bool request = false}) async {
+    if (preparing) return;
+    setState(() { loading = true; error = null; });
+    try {
+      if (Platform.isAndroid) {
+        if (request) await channel.invokeMethod<void>('requestAccess');
+        final rows = await channel.invokeListMethod<dynamic>('list') ?? [];
+        final next = <String, PickerFile>{};
+        for (final row in rows) {
+          final map = Map<Object?, Object?>.from(row as Map);
+          final item = PickerFile('', map['name'] as String, map['size'] as int,
+              id: map['id'] as String, category: map['category'] as String?);
+          next[item.key] = item;
+        }
+        if (!mounted) return;
+        setState(() {
+          items.removeWhere((_, f) => f.id != null);
+          items.addAll(next);
+          chosen.removeWhere((k, f) => f.id != null && !next.containsKey(k));
+        });
+      } else {
+        final dirs = <Directory>[];
+        final documents = await getApplicationDocumentsDirectory();
+        dirs.add(Directory(p.join(documents.path, 'AirLink Received')));
+        if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+          final downloads = await getDownloadsDirectory();
+          if (downloads != null) dirs.add(downloads);
+        }
+        final next = <String, PickerFile>{};
+        for (final dir in dirs) {
+          if (!await dir.exists()) continue;
+          await for (final file in dir.list(followLinks: false)) {
+            if (file is File) {
+              final item = PickerFile(file.path, p.basename(file.path), await file.length());
+              next[item.key] = item;
+              if (next.length >= 10000) break;
+            }
+          }
+        }
+        if (mounted) setState(() => items.addAll(next));
+      }
+    } catch (_) {
+      if (mounted) setState(() => error = tr('Could not load files. Try again or import from device.', 'تعذر تحميل الملفات. أعد المحاولة أو استورد من الجهاز.'));
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> importFiles() async {
+    if (loading || preparing) return;
+    setState(() => loading = true);
+    try {
+      final result = await FilePicker.pickFiles();
+      final imported = <PickerFile>[];
+      for (final f in result) {
+        if (f.path == null) continue;
+        imported.add(PickerFile(f.path!, f.name, await File(f.path!).length()));
+      }
+      if (!mounted) return;
+      setState(() {
+        for (final item in imported) {
+          items[item.key] = item;
+          chosen[item.key] = item;
+        }
+      });
+    } catch (_) {
+      if (mounted) setState(() => error = tr('Import failed.', 'فشل الاستيراد.'));
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> finish() async {
+    if (chosen.isEmpty || preparing) return;
+    setState(() { preparing = true; error = null; });
+    try {
+      final selected = chosen.values.toList();
+      final ids = selected.where((f) => f.id != null).map((f) => f.id!).toList();
+      final staged = <String, String>{};
+      if (ids.isNotEmpty) {
+        final rows = await channel.invokeListMethod<dynamic>('prepare', ids) ?? [];
+        for (final row in rows) {
+          final map = Map<Object?, Object?>.from(row as Map);
+          staged[map['id'] as String] = map['path'] as String;
+        }
+      }
+      final result = selected.map((f) {
+        if (f.id == null) return f;
+        final path = staged[f.id];
+        if (path == null) throw StateError('File unavailable');
+        return PickerFile(path, f.name, f.size, category: f.category);
+      }).toList();
+      if (mounted) Navigator.pop(context, result);
+    } catch (_) {
+      if (mounted) setState(() => error = tr('Unable to read selected files. Check access and storage.', 'تعذر قراءة الملفات المحددة. تحقق من الصلاحيات والمساحة.'));
+    } finally {
+      if (mounted) setState(() => preparing = false);
+    }
+  }
+
+  String bytes(int n) => n >= 1073741824 ? '${(n / 1073741824).toStringAsFixed(1)} GB' : n >= 1048576 ? '${(n / 1048576).toStringAsFixed(1)} MB' : n >= 1024 ? '${(n / 1024).toStringAsFixed(1)} KB' : '$n B';
+  IconData icon(String kind) => switch (kind) {
+    'apps' => Icons.apps_rounded, 'photos' => Icons.image_outlined,
+    'videos' => Icons.movie_outlined, 'music' => Icons.headphones_rounded,
+    'documents' => Icons.description_outlined, _ => Icons.insert_drive_file_outlined,
+  };
+  @override
+  Widget build(BuildContext context) {
+    final categories = <(String, String, IconData)>[
+      ('all', tr('Files', 'الملفات'), Icons.folder_open),
+      ('apps', tr('Apps', 'التطبيقات'), Icons.apps_rounded),
+      ('music', tr('Music', 'الأغاني'), Icons.headphones_rounded),
+      ('documents', tr('Documents', 'المستندات'), Icons.description_outlined),
+      ('photos', tr('Photos', 'الصور'), Icons.image_outlined),
+      ('videos', tr('Videos', 'الفيديوهات'), Icons.movie_outlined),
+      ('other', tr('Other', 'أخرى'), Icons.more_horiz),
+    ];
+    final q = search.text.toLowerCase().trim();
+    final visible = items.values.where((f) => (tab == 'all' || f.kind == tab) && f.name.toLowerCase().contains(q)).toList();
+    final total = chosen.values.fold<int>(0, (n, f) => n + f.size);
+    return PopScope(
+      canPop: !preparing,
+      child: Scaffold(
+        appBar: AppBar(title: Text(tr('Select files', 'اختيار الملفات')), actions: [
+          IconButton(tooltip: tr('Refresh / access', 'تحديث / الصلاحيات'), onPressed: loading || preparing ? null : () => load(request: true), icon: const Icon(Icons.refresh)),
+        ]),
+        body: SafeArea(
+          child: Column(children: [
+            Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 12), child: TextField(
+              controller: search, onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: tr('Search files', 'بحث عن الملفات')),
+            )),
+            SizedBox(height: 54, child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
+              for (final (key, label, symbol) in categories)
+                Padding(padding: const EdgeInsetsDirectional.only(end: 8), child: ChoiceChip(
+                  label: Text(label), avatar: Icon(symbol, size: 17), selected: tab == key,
+                  onSelected: preparing ? null : (_) => setState(() => tab = key),
+                )),
+            ])),
+            Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Row(children: [
+              Expanded(child: Text('${visible.length} ${tr('files', 'ملف')}')),
+              TextButton.icon(onPressed: loading || preparing ? null : importFiles, icon: const Icon(Icons.add), label: Text(tr('Import files', 'استيراد ملفات'))),
+            ])),
+            if (loading || preparing) const LinearProgressIndicator(),
+            if (error != null) Padding(padding: const EdgeInsets.all(12), child: Text(error!, style: const TextStyle(color: Colors.orange))),
+            Expanded(child: visible.isEmpty ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(
+              loading ? tr('Loading files…', 'جارٍ تحميل الملفات…') : tr('No files here. Allow access or import from your device.', 'لا توجد ملفات هنا. امنح الصلاحية أو استورد من جهازك.'),
+              textAlign: TextAlign.center,
+            ))) : ListView.builder(
+              padding: const EdgeInsets.symmetric(horizontal: 16), itemCount: visible.length,
+              itemBuilder: (_, i) {
+                final f = visible[i], checked = chosen.containsKey(visible[i].key);
+                return Card(color: panel, margin: const EdgeInsets.only(bottom: 8), child: CheckboxListTile(
+                  checkboxShape: const CircleBorder(), secondary: Icon(icon(f.kind), color: green),
+                  title: Text(f.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(bytes(f.size)), value: checked,
+                  onChanged: preparing ? null : (v) => setState(() {
+                    if (v == true) { chosen[f.key] = f; } else { chosen.remove(f.key); }
+                  }),
+                ));
+              },
+            )),
+            Padding(padding: const EdgeInsets.all(16), child: Row(children: [
+              Expanded(child: Text('${chosen.length} ${tr('selected', 'محدد')} · ${bytes(total)}')),
+              FilledButton.icon(
+                onPressed: loading || preparing || chosen.isEmpty ? null : finish,
+                icon: const Icon(Icons.arrow_forward), label: Text(preparing ? tr('Preparing…', 'جارٍ التجهيز…') : tr('Next', 'التالي')),
+              ),
+            ])),
+          ]),
+        ),
+      ),
+    );
+  }
+}
