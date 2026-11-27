@@ -12,6 +12,10 @@ Flutter/Dart local file transfer application with a black/neon-green interface, 
 
 Received files are saved under **AirLink Received** in the application's documents directory. The Settings screen shows the exact path. On iOS the documents directory is exposed to Files through file sharing.
 
+## Receiving progress
+
+When another AirLink sends files, the receiver opens Activity with the incoming queue. It displays committed bytes, a verified/receiving/waiting state for each file, current transfer speed and estimated remaining time. Updated native senders announce queues in groups of up to 50; older clients and browser uploads show only files already announced, so no guessed overall percentage is displayed. Only verified files are marked completed. Receiver pause rejects new requests while in-flight chunks may finish; updated native senders wait and retry automatically, whereas older senders/browser may need to retry after Resume. Cancel revokes the sender's session, retains already verified files and saved chunks, and requires re-pairing to resume. A native receiver accepts one active incoming queue at a time.
+
 ## Implementation
 
 - TLS native server; native clients pin the exact certificate SHA-256. Discovery is untrusted: the public identity probe sends no code/token and requires an explicit visual fingerprint comparison before pairing. Pasting/scanning a full host link supplies the out-of-band pin directly.

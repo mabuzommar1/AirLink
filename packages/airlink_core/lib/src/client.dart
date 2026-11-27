@@ -125,6 +125,40 @@ class AirLinkClient {
     return value;
   }
 
+
+  // Receiver-side pause is cooperative. Let in-flight chunks finish, then
+  // wait before retrying the rejected request; do not discard saved chunks.
+  Future<T> _withReceivePause<T>(Future<T> Function() operation) async {
+    final watch = Stopwatch()..start();
+    while (true) {
+      if (paused) throw TransferCancelled();
+      try {
+        return await operation();
+      } on HttpException catch (e) {
+        if (e.message != 'Receiver paused') rethrow;
+        do {
+          if (paused || watch.elapsed > const Duration(minutes: 10)) {
+            throw TransferCancelled();
+          }
+          await Future<void>.delayed(const Duration(seconds: 1));
+          final status = await json('GET', '/v1/uploads/status') as Map;
+          if (status['paused'] != true) break;
+        } while (true);
+      }
+    }
+  }
+
+  Future<void> announceUploads(List<FileOffer> offers, String sender) async {
+    try {
+      await _withReceivePause(() => json('POST', '/v1/uploads/batch', {
+        'sender': sender, 'files': offers.map((f) => f.toJson()).toList(),
+      }));
+    } on HttpException catch (e) {
+      // Older receivers do not have the optional queue endpoint.
+      if (e.message != 'Not found') rethrow;
+    }
+  }
+
   Future<String> pair(String code) async {
     final result = await json('POST', '/v1/pair', {'code': code}) as Map;
     token = result['token'] as String;
@@ -142,7 +176,6 @@ class AirLinkClient {
     Future<void> Function(int i) transfer,
     void Function(TransferProgress)? progress,
   ) async {
-    paused = false;
     final window = AdaptiveWindow();
     final completedSet = completed.toSet();
     final missing = [
@@ -219,7 +252,8 @@ class AirLinkClient {
     FileOffer offer, {
     void Function(TransferProgress)? onProgress,
   }) async {
-    final state = await json('POST', '/v1/uploads', offer.toJson()) as Map;
+    paused = false;
+    final state = await _withReceivePause(() => json('POST', '/v1/uploads', offer.toJson())) as Map;
     if (state['complete'] == true) {
       onProgress?.call(
         TransferProgress(offer.name, offer.size, offer.size, 0, 0),
@@ -227,14 +261,16 @@ class AirLinkClient {
       return;
     }
     await _run(offer, (state['completed'] as List).cast<int>(), (i) async {
+      await _withReceivePause(() async {
       final r = await _request('PUT', '/v1/uploads/${offer.id}/$i');
       r.contentLength = offer.lengthOf(i);
       await r.addStream(
         file.openRead(i * chunkSize, i * chunkSize + offer.lengthOf(i)),
       );
       await _jsonResponse(await r.close().timeout(const Duration(seconds: 45)));
+      });
     }, onProgress);
-    await json('POST', '/v1/uploads/${offer.id}/finish');
+    await _withReceivePause(() => json('POST', '/v1/uploads/${offer.id}/finish'));
   }
 
   Future<File> download(
@@ -242,6 +278,7 @@ class AirLinkClient {
     TransferStore store, {
     void Function(TransferProgress)? onProgress,
   }) async {
+    paused = false;
     await store.prepare(offer);
     await _run(offer, await store.completed(offer.id), (i) async {
       final r = await _request('GET', '/v1/files/${offer.id}');

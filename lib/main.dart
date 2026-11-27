@@ -734,9 +734,144 @@ class _AirLinkHomeState extends State<AirLinkHome> {
       ],
     ],
   );
+  Widget incomingView(IncomingTransfer incoming) {
+    final status = incoming.status;
+    final receiving = status == IncomingBatchStatus.receiving;
+    final paused = status == IncomingBatchStatus.paused;
+    final complete = status == IncomingBatchStatus.complete;
+    final fresh = DateTime.now().difference(incoming.updatedAt) <= const Duration(seconds: 5);
+    final speed = fresh && receiving ? incoming.bytesPerSecond : 0.0;
+    final remaining = incoming.remaining;
+    final verifying = incoming.files.any((f) => f.status == IncomingFileStatus.verifying);
+    final hasFailure = incoming.files.any((f) => f.status == IncomingFileStatus.failed);
+    String stateLabel = paused ? tr('Paused', 'متوقف مؤقتًا')
+        : status == IncomingBatchStatus.cancelled ? tr('Cancelled', 'ملغى')
+        : complete ? tr('Verified', 'تم التحقق')
+        : verifying ? tr('Verifying…', 'جارٍ التحقق…')
+        : hasFailure ? tr('Retry required', 'يلزم إعادة المحاولة')
+        : fresh ? tr('Receiving', 'جارٍ الاستقبال') : tr('Waiting for sender', 'بانتظار المرسل');
+    final eta = remaining == null ? '—' :
+        '${remaining.inMinutes.toString().padLeft(2, '0')}:${(remaining.inSeconds % 60).toString().padLeft(2, '0')}';
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        const Icon(Icons.south_west_rounded, color: neon, size: 28),
+        const SizedBox(width: 12),
+        Expanded(child: Text(tr('Receiving files', 'استقبال الملفات'),
+          style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold))),
+        Text(stateLabel, style: const TextStyle(color: neon)),
+      ]),
+      const SizedBox(height: 18),
+      card(Row(children: [
+        const Icon(Icons.devices, color: neon, size: 34), const SizedBox(width: 16),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(incoming.sender, maxLines: 2, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+          Text(incoming.address == incoming.sender ? tr('Local network', 'الشبكة المحلية') : incoming.address,
+            style: const TextStyle(color: muted)),
+        ])),
+      ])),
+      const SizedBox(height: 16),
+      card(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(incoming.knownQueue ? tr('OVERALL PROGRESS', 'التقدم الإجمالي')
+          : tr('RECEIVED SO FAR', 'المستلم حتى الآن'),
+          style: const TextStyle(color: muted, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 12),
+        Wrap(spacing: 20, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          if (incoming.knownQueue) Text('${(incoming.fraction * 100).round()}%',
+            style: const TextStyle(color: neon, fontSize: 44, fontWeight: FontWeight.bold)),
+          Text(incoming.knownQueue ? '${size(incoming.done)} / ${size(incoming.total)}'
+            : size(incoming.done), style: const TextStyle(fontSize: 18)),
+        ]),
+        const SizedBox(height: 14),
+        if (incoming.knownQueue) LinearProgressIndicator(value: incoming.fraction, minHeight: 10, borderRadius: BorderRadius.circular(8)),
+        const SizedBox(height: 22),
+        Wrap(spacing: 28, runSpacing: 14, children: [
+          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${size(speed)}/s', style: const TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
+            Text(tr('Transfer speed', 'سرعة النقل'), style: const TextStyle(color: muted)),
+          ]),
+          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(eta, style: const TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
+            Text(tr('Time remaining', 'الوقت المتبقي'), style: const TextStyle(color: muted)),
+          ]),
+        ]),
+        const SizedBox(height: 22),
+        Wrap(spacing: 12, runSpacing: 12, children: [
+          if (receiving || paused) FilledButton.icon(
+            onPressed: paused ? c.resumeIncoming : c.pauseIncoming,
+            icon: Icon(paused ? Icons.play_arrow : Icons.pause),
+            label: Text(paused ? tr('Resume', 'استئناف') : tr('Pause', 'إيقاف مؤقت')),
+          ),
+          if (receiving || paused) OutlinedButton.icon(
+            icon: const Icon(Icons.close), label: Text(tr('Cancel', 'إلغاء')),
+            onPressed: () async {
+              final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+                title: Text(tr('Cancel reception?', 'إلغاء الاستقبال؟')),
+                content: Text(tr('The sender will be disconnected. Verified files and saved chunks will remain.',
+                  'سيتم قطع اتصال المرسل. ستبقى الملفات الموثقة والأجزاء المحفوظة.')),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Keep receiving', 'متابعة الاستقبال'))),
+                  FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Cancel transfer', 'إلغاء النقل'))),
+                ],
+              ));
+              if (confirmed == true && mounted) c.cancelIncoming();
+            },
+          ),
+          if (!receiving && !paused) OutlinedButton(
+            onPressed: c.dismissIncoming, child: Text(tr('Done', 'تم')),
+          ),
+        ]),
+        if (paused) Padding(padding: const EdgeInsets.only(top: 12), child: Text(
+          tr('Current chunks may finish. Resume to continue; older senders may need to retry.',
+            'قد تكتمل الأجزاء الجارية. استأنف للمتابعة؛ قد يحتاج المرسل القديم لإعادة المحاولة.'),
+          style: const TextStyle(color: muted),
+        )),
+      ])),
+      const SizedBox(height: 22),
+      Row(children: [
+        Expanded(child: Text(tr('Incoming files', 'الملفات الواردة'),
+          style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w600))),
+        Text(incoming.knownQueue ? '${incoming.completed}/${incoming.files.length}' : '${incoming.completed} ${tr('verified', 'تم التحقق')}',
+          style: const TextStyle(color: muted)),
+      ]),
+      const SizedBox(height: 12),
+      for (final item in incoming.files) ...[
+        card(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.insert_drive_file_outlined, color: neon),
+            const SizedBox(width: 12),
+            Expanded(child: Text(item.offer.name, maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600))),
+            const SizedBox(width: 8),
+            if (item.status == IncomingFileStatus.complete)
+              const Icon(Icons.verified, color: neon)
+            else Text(switch (item.status) {
+              IncomingFileStatus.waiting => tr('Waiting', 'بالانتظار'),
+              IncomingFileStatus.verifying => tr('Verifying', 'التحقق'),
+              IncomingFileStatus.failed => tr('Failed', 'فشل'),
+              _ => '${(item.fraction * 100).round()}%',
+            }, style: const TextStyle(color: neon)),
+          ]),
+          const SizedBox(height: 10),
+          Text(item.status == IncomingFileStatus.complete
+            ? '${size(item.offer.size)} · ${tr('SHA-256 verified', 'تم التحقق بـ SHA-256')}'
+            : '${size(item.done)} / ${size(item.offer.size)}',
+            style: const TextStyle(color: muted)),
+          if (item.status == IncomingFileStatus.receiving || item.status == IncomingFileStatus.verifying) ...[
+            const SizedBox(height: 10),
+            LinearProgressIndicator(value: item.status == IncomingFileStatus.verifying ? null : item.fraction,
+              minHeight: 6, borderRadius: BorderRadius.circular(6)),
+          ],
+        ])),
+        const SizedBox(height: 8),
+      ],
+    ]);
+  }
+
   Widget activity() => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
+      if (!c.busy && c.incoming != null) incomingView(c.incoming!) else
       heading(
         tr('In motion.', 'ملفاتك في الطريق.'),
         tr(
@@ -744,7 +879,8 @@ class _AirLinkHomeState extends State<AirLinkHome> {
           'سرعة فعلية. ملفات موثّقة. استئناف عند إعادة الاتصال.',
         ),
       ),
-      if (c.progress case final progress?)
+      if (c.busy || c.incoming == null)
+        if (c.progress case final progress?)
         card(
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,

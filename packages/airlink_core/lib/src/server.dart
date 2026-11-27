@@ -23,6 +23,7 @@ class AirLinkServer {
     this.browserPage = '',
     this.onReceived,
     this.onProgress,
+    this.onIncoming,
   });
   final Identity identity;
   final TransferStore store;
@@ -30,6 +31,9 @@ class AirLinkServer {
   final PairApproval approvePair;
   final void Function(File file)? onReceived;
   final void Function(TransferProgress progress)? onProgress;
+  final void Function(IncomingTransfer transfer)? onIncoming;
+  _IncomingBatch? _incoming;
+
   final Map<String, Stopwatch> _receiveTimers = {};
   final Map<String, int> _resumeBytes = {};
   final Map<String, SharedFile> shared = {};
@@ -64,6 +68,7 @@ class AirLinkServer {
   }
 
   Future<void> close() async {
+    cancelIncoming();
     await _server?.close(force: true);
     _tokens.clear();
     _tickets.clear();
@@ -80,11 +85,11 @@ class AirLinkServer {
     return entry;
   }
 
-  Future<Map<String, dynamic>> _body(HttpRequest request) async {
+  Future<Map<String, dynamic>> _body(HttpRequest request, {int limit = 16 * 1024}) async {
     final bytes = <int>[];
     await for (final chunk in request.timeout(const Duration(seconds: 20))) {
       bytes.addAll(chunk);
-      if (bytes.length > 16 * 1024) {
+      if (bytes.length > limit) {
         throw const FormatException('Metadata too large');
       }
     }
@@ -95,6 +100,108 @@ class AirLinkServer {
     r.response.statusCode = status;
     r.response.headers.contentType = ContentType.json;
     r.response.write(jsonEncode(value));
+  }
+
+
+  void _emitIncoming(_IncomingBatch batch) {
+    if (!identical(_incoming, batch)) return;
+    if (batch.files.isNotEmpty && batch.files.values.every(
+      (f) => f.status == IncomingFileStatus.complete,
+    ) && batch.status == IncomingBatchStatus.receiving) {
+      batch.status = IncomingBatchStatus.complete;
+      batch.speed = 0;
+    }
+    onIncoming?.call(IncomingTransfer(
+      sender: batch.sender, address: batch.address,
+      files: List.unmodifiable(batch.files.values),
+      knownQueue: batch.knownQueue, status: batch.status,
+      bytesPerSecond: batch.status == IncomingBatchStatus.receiving ? batch.speed : 0,
+      updatedAt: batch.updatedAt,
+    ));
+  }
+
+  void pauseIncoming() {
+    final batch = _incoming;
+    if (batch == null || batch.status != IncomingBatchStatus.receiving) return;
+    batch.status = IncomingBatchStatus.paused;
+    batch.speed = 0;
+    _emitIncoming(batch);
+  }
+
+  void resumeIncoming() {
+    final batch = _incoming;
+    if (batch == null || batch.status != IncomingBatchStatus.paused) return;
+    batch.status = IncomingBatchStatus.receiving;
+    batch.updatedAt = DateTime.now();
+    for (final f in batch.files.values) {
+      if (f.status == IncomingFileStatus.receiving) {
+        _receiveTimers[f.offer.id] = Stopwatch()..start();
+        _resumeBytes[f.offer.id] = f.done;
+      }
+    }
+    _emitIncoming(batch);
+  }
+
+  void cancelIncoming() {
+    final batch = _incoming;
+    if (batch == null || batch.status == IncomingBatchStatus.complete ||
+        batch.status == IncomingBatchStatus.cancelled) return;
+    batch.status = IncomingBatchStatus.cancelled;
+    batch.speed = 0;
+    _tokens.remove(batch.token);
+    _emitIncoming(batch);
+  }
+
+  _IncomingBatch? _batchFor(String token, HttpRequest r, {bool newBatch = false,
+      String? sender, List<FileOffer> offers = const []}) {
+    final current = _incoming;
+    final now = DateTime.now();
+    if ((newBatch || current?.token != token) && (_activeUploads > 0 ||
+        (current?.files.values.any((f) => f.status == IncomingFileStatus.verifying) ?? false))) return null;
+    if (current != null && current.token != token &&
+        (current.status == IncomingBatchStatus.paused ||
+          (current.status == IncomingBatchStatus.receiving &&
+           now.difference(current.updatedAt) < const Duration(minutes: 2)))) return null;
+    if (current != null && current.token == token && !newBatch &&
+        current.status != IncomingBatchStatus.cancelled &&
+        !(current.status == IncomingBatchStatus.complete && (current.knownQueue || current.files.length >= 50))) return current;
+    final address = r.connectionInfo?.remoteAddress.address ?? 'Unknown peer';
+    final batch = _IncomingBatch(token, sender ?? address, address, newBatch);
+    for (final offer in offers) {
+      batch.files[offer.id] = IncomingFileProgress(offer, 0, IncomingFileStatus.waiting);
+    }
+    _incoming = batch;
+    _emitIncoming(batch);
+    return batch;
+  }
+
+  bool _canReceive(HttpRequest r, String token) {
+    if (!_tokens.containsKey(token)) {
+      _json(r, {'error': 'Pair first'}, 401);
+      return false;
+    }
+    final batch = _incoming;
+    if (batch != null && batch.token == token && batch.status == IncomingBatchStatus.paused) {
+      _json(r, {'error': 'Receiver paused'}, 409);
+      return false;
+    }
+    return true;
+  }
+
+  void _incomingUpdate(_IncomingBatch batch, FileOffer offer, int done,
+      IncomingFileStatus status, {double speed = 0}) {
+    if (!identical(_incoming, batch)) return;
+    final old = batch.files[offer.id];
+    final count = done.clamp(0, offer.size).toInt();
+    final progress = status == IncomingFileStatus.failed ? count : max(old?.done ?? 0, count);
+    if (old?.status == IncomingFileStatus.complete && status != IncomingFileStatus.complete) return;
+    batch.files[offer.id] = IncomingFileProgress(offer, progress, status);
+    if (batch.status == IncomingBatchStatus.complete && status != IncomingFileStatus.complete) {
+      batch.status = IncomingBatchStatus.receiving;
+    }
+    batch.speed = speed.isFinite ? max(0.0, speed) : 0;
+    batch.updatedAt = DateTime.now();
+    _emitIncoming(batch);
   }
 
   Future<void> _handle(HttpRequest r) async {
@@ -260,9 +367,45 @@ class AirLinkServer {
         await res.addStream(f.file.openRead(start, end));
         return;
       }
+
+      if (r.uri.path == '/v1/uploads/status' && r.method == 'GET') {
+        final batch = _incoming;
+        _json(r, {'paused': batch?.token == token && batch?.status == IncomingBatchStatus.paused});
+        return;
+      }
+      if (r.uri.path == '/v1/uploads/batch' && r.method == 'POST') {
+        if (!_canReceive(r, token)) return;
+        final data = await _body(r, limit: 512 * 1024);
+        if (!_canReceive(r, token)) return;
+        final rows = data['files'];
+        if (rows is! List || rows.isEmpty || rows.length > 50) {
+          throw const FormatException('Invalid receive queue');
+        }
+        final offers = rows.map((row) => FileOffer.fromJson(row as Map<String, dynamic>)).toList();
+        final rawName = data['sender'];
+        final sender = rawName is String && rawName.isNotEmpty && rawName.length <= 128 ? rawName : null;
+        final batch = _batchFor(token, r, newBatch: true, sender: sender, offers: offers);
+        if (batch == null) {
+          _json(r, {'error': 'Receiver busy with another device'}, 409);
+          return;
+        }
+        _json(r, {'ok': true});
+        return;
+      }
       if (r.uri.path == '/v1/uploads' && r.method == 'POST') {
+        if (!_canReceive(r, token)) return;
         final f = FileOffer.fromJson(await _body(r));
+        if (!_canReceive(r, token)) return;
+        final batch = _batchFor(token, r);
+        if (batch == null) { _json(r, {'error': 'Receiver busy with another device'}, 409); return; }
+        if (batch.knownQueue && !batch.files.containsKey(f.id)) {
+          _json(r, {'error': 'File not announced in queue'}, 409); return;
+        }
+        if (batch.files.length >= 50 && !batch.files.containsKey(f.id)) {
+          _json(r, {'error': 'Receive queue full; start a new batch'}, 409); return;
+        }
         if (_completed.containsKey(f.id)) {
+          _incomingUpdate(batch, f, f.size, IncomingFileStatus.complete);
           _json(r, {'id': f.id, 'complete': true});
           return;
         }
@@ -279,12 +422,15 @@ class AirLinkServer {
           0,
           (s, i) => s + f.lengthOf(i),
         );
+        _incomingUpdate(batch, f, _resumeBytes[f.id]!, IncomingFileStatus.receiving);
         _json(r, {'id': f.id, 'completed': completed, 'complete': false});
         return;
       }
       if (path.length >= 3 && path[0] == 'v1' && path[1] == 'uploads') {
         final id = path[2];
-        if (_owners[id] != token) {
+        if (!_canReceive(r, token)) return;
+        final batch = _incoming;
+        if (_owners[id] != token || batch == null || batch.token != token || !batch.files.containsKey(id)) {
           _json(r, {'error': 'Offer required for this session'}, 403);
           return;
         }
@@ -294,7 +440,17 @@ class AirLinkServer {
             _json(r, {'saved': already});
             return;
           }
-          final file = await store.finish(id);
+          final offer = store.offer(id);
+          _incomingUpdate(batch, offer, offer.size, IncomingFileStatus.verifying);
+          late File file;
+          try {
+            file = await store.finish(id);
+          } catch (_) {
+            final done = (await store.completed(id)).fold<int>(0, (sum, i) => sum + offer.lengthOf(i));
+            _incomingUpdate(batch, offer, done, IncomingFileStatus.failed);
+            rethrow;
+          }
+          _incomingUpdate(batch, offer, offer.size, IncomingFileStatus.complete);
           _completed[id] = file.uri.pathSegments.last;
           if (_completed.length > 1000) {
             _completed.remove(_completed.keys.first);
@@ -328,12 +484,14 @@ class AirLinkServer {
           )).fold<int>(0, (s, i) => s + f.lengthOf(i));
           final elapsed =
               (_receiveTimers[id]?.elapsedMicroseconds ?? 1) / 1000000;
+          final speed = (done - (_resumeBytes[id] ?? 0)) / max(.001, elapsed);
+          _incomingUpdate(batch, f, done, IncomingFileStatus.receiving, speed: speed);
           onProgress?.call(
             TransferProgress(
               f.name,
               done,
               f.size,
-              (done - (_resumeBytes[id] ?? 0)) / max(.001, elapsed),
+              speed,
               _activeUploads + 1,
             ),
           );
@@ -361,4 +519,15 @@ class AirLinkServer {
       } catch (_) {}
     }
   }
+}
+
+
+class _IncomingBatch {
+  _IncomingBatch(this.token, this.sender, this.address, this.knownQueue);
+  final String token, sender, address;
+  final bool knownQueue;
+  final Map<String, IncomingFileProgress> files = {};
+  IncomingBatchStatus status = IncomingBatchStatus.receiving;
+  DateTime updatedAt = DateTime.now();
+  double speed = 0;
 }

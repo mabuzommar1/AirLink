@@ -115,6 +115,57 @@ void main() {
     },
   );
 
+  test('incoming queue reports committed bytes, pause, resume and verified completion', () async {
+    final events = <IncomingTransfer>[];
+    final host = AirLinkServer(
+      identity: identity,
+      store: TransferStore(Directory('${temp.path}/incoming-ui')),
+      name: 'Receiver',
+      approvePair: (_) async => true,
+      onIncoming: events.add,
+    );
+    await host.start(port: 0, address: InternetAddress.loopbackIPv6);
+    final link = await testLink(Uri.parse('https://[::1]:${host.port}'), identity);
+    final sender = AirLinkClient(link);
+    addTearDown(() async { sender.close(); await host.close(); });
+    await sender.pair(host.code);
+    final first = File('${temp.path}/incoming-first.bin');
+    final second = File('${temp.path}/incoming-second.bin');
+    await first.writeAsBytes([1, 2, 3]);
+    await second.writeAsBytes([4, 5]);
+    final a = FileOffer(name: 'first.bin', size: 3, digest: sha256.convert([1, 2, 3]).toString());
+    final b = FileOffer(name: 'second.bin', size: 2, digest: sha256.convert([4, 5]).toString());
+    await sender.announceUploads([a, b], 'Sender');
+    expect(events.last.sender, 'Sender');
+    expect(events.last.total, 5);
+    expect(events.last.done, 0);
+    expect(events.last.files.every((f) => f.status == IncomingFileStatus.waiting), isTrue);
+    host.pauseIncoming();
+    expect(events.last.status, IncomingBatchStatus.paused);
+    expect((await sender.json('GET', '/v1/uploads/status') as Map)['paused'], isTrue);
+    final upload = sender.upload(first, a);
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(events.last.done, 0);
+    host.resumeIncoming();
+    await upload;
+    expect(events.last.done, 3);
+    expect(events.last.completed, 1);
+    expect(events.last.status, IncomingBatchStatus.receiving);
+    await sender.upload(second, b);
+    expect(events.last.completed, 2);
+    expect(events.last.done, 5);
+    expect(events.last.status, IncomingBatchStatus.complete);
+    final last = FileOffer(name: 'cancel.bin', size: 3, digest: a.digest);
+    await sender.announceUploads([last], 'Sender');
+    host.cancelIncoming();
+    expect(events.last.status, IncomingBatchStatus.cancelled);
+    await expectLater(sender.upload(first, last), throwsA(isA<HttpException>()));
+    await sender.pair(host.code);
+    await sender.announceUploads([last], 'Sender');
+    await sender.upload(first, last);
+    expect(events.last.status, IncomingBatchStatus.complete);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test(
     'TLS pairing, push/pull, restart resume, empty file, integrity and authorization',
     () async {

@@ -24,6 +24,9 @@ class AirLinkController extends ChangeNotifier {
   File? _historyFile;
   File? _settingsFile;
   TransferProgress? progress;
+  IncomingTransfer? incoming;
+  Timer? _incomingRefresh;
+
   bool busy = false, starting = false, ready = false, arabic = false;
   int tab = 0;
   String _message = '', peerName = '';
@@ -212,13 +215,30 @@ class AirLinkController extends ChangeNotifier {
           );
           unawaited(record(file.uri.pathSegments.last, 'received', file.path));
         },
-        onProgress: (value) {
-          if (!busy) {
-            progress = value;
+        onIncoming: (value) {
+          final previous = incoming;
+          incoming = value;
+          if (!busy && (previous == null ||
+              (previous.status == IncomingBatchStatus.complete ||
+               previous.status == IncomingBatchStatus.cancelled) &&
+              value.status == IncomingBatchStatus.receiving)) {
             tab = 3;
-            message = value.done == value.total
-                ? tr('Verifying file…', 'جارٍ التحقق من الملف…')
-                : tr('Receiving…', 'جارٍ الاستقبال…');
+          }
+          if (value.status == IncomingBatchStatus.receiving) {
+            _incomingRefresh ??= Timer.periodic(const Duration(milliseconds: 250), (_) {
+              if (incoming == null || incoming!.status != IncomingBatchStatus.receiving) {
+                _incomingRefresh?.cancel();
+                _incomingRefresh = null;
+              } else {
+                notifyListeners();
+              }
+            });
+          } else {
+            _incomingRefresh?.cancel();
+            _incomingRefresh = null;
+          }
+          if (previous == null || previous.status != value.status ||
+              previous.completed != value.completed || previous.files.length != value.files.length) {
             notifyListeners();
           }
         },
@@ -420,10 +440,17 @@ class AirLinkController extends ChangeNotifier {
         );
         await record(download.name, 'received', file.path);
       } else {
-        for (final item in selected.toList()) {
-          await activeClient.upload(item.file, item.offer, onProgress: report);
-          await record(item.offer.name, 'sent', item.file.path);
-          if (activeClient.paused) break;
+        final queue = selected.toList();
+        activeClient.paused = false;
+        for (var offset = 0; offset < queue.length; offset += 50) {
+          if (activeClient.paused) throw TransferCancelled();
+          final batch = queue.skip(offset).take(50).toList();
+          await activeClient.announceUploads(batch.map((item) => item.offer).toList(), Platform.localHostname);
+          for (final item in batch) {
+            if (activeClient.paused) throw TransferCancelled();
+            await activeClient.upload(item.file, item.offer, onProgress: report);
+            await record(item.offer.name, 'sent', item.file.path);
+          }
         }
       }
       status(
@@ -441,6 +468,18 @@ class AirLinkController extends ChangeNotifier {
       busy = false;
       notifyListeners();
     }
+  }
+
+  void pauseIncoming() => server?.pauseIncoming();
+  void resumeIncoming() => server?.resumeIncoming();
+  void cancelIncoming() => server?.cancelIncoming();
+  void dismissIncoming() {
+    if (incoming?.status == IncomingBatchStatus.receiving ||
+        incoming?.status == IncomingBatchStatus.paused) return;
+    incoming = null;
+    _incomingRefresh?.cancel();
+    _incomingRefresh = null;
+    notifyListeners();
   }
 
   void pause() {
@@ -471,6 +510,8 @@ class AirLinkController extends ChangeNotifier {
     peerName = '';
     await server?.close();
     server = null;
+    incoming = null;
+    _incomingRefresh?.cancel();
     if (registration != null) {
       await nsd.unregister(registration!);
       registration = null;
@@ -484,6 +525,7 @@ class AirLinkController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _incomingRefresh?.cancel();
     client?.close();
     unawaited(server?.close() ?? Future<void>.value());
     if (discovery != null) unawaited(nsd.stopDiscovery(discovery!));
