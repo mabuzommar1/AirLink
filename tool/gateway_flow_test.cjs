@@ -44,7 +44,7 @@ const context={document,Blob,File,Uint8Array,Uint32Array,DataView,Math,Array,Map
 vm.createContext(context);vm.runInContext(script,context);
 (async()=>{
   get('code').value=fixture.code;await get('connect').onclick();
-  assert.equal(get('paired').style.display,'block');assert.equal(get('catalog').children.length,1);
+  assert.equal(get('paired').style.display,'block',get('status').textContent);assert.equal(get('catalog').children.length,1);
   const bytes=crypto.randomBytes(6*1024*1024+19);get('files').files=[new File([bytes],'browser-upload.bin')];
   await get('send').onclick();assert.match(get('status').textContent,/Paused/);
   assert.ok(puts.length>0&&puts.length<4);

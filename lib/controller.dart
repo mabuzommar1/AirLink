@@ -67,14 +67,14 @@ class AirLinkController extends ChangeNotifier {
     }
     if (error is HandshakeException || text.contains('certificate')) {
       return tr(
-        'The device certificate does not match. Check the full secure link. A security scanner may be replacing the certificate.',
-        'شهادة الجهاز غير مطابقة. تحقق من الرابط الآمن الكامل. قد يستبدل برنامج حماية شهادة الاتصال.',
+        'The receiver certificate does not match the QR. Refresh the QR on the receiver and scan again.',
+        'شهادة المستقبِل لا تطابق الرمز. جدّد رمز QR على المستقبِل وامسحه مجددًا.',
       );
     }
     if (text.contains('expired code') || text.contains('incorrect')) {
       return tr(
-        'The pairing code is incorrect or expired. Request a new code.',
-        'رمز الاقتران غير صحيح أو منتهي الصلاحية. اطلب رمزًا جديدًا.',
+        'The receiver QR or browser code expired. Refresh the QR on the receiver.',
+        'رمز المستقبِل أو رمز المتصفح غير صالح أو منتهي. جدّد رمز QR على المستقبِل.',
       );
     }
     if (text.contains('declined')) {
@@ -134,6 +134,11 @@ class AirLinkController extends ChangeNotifier {
   }
 
   void go(int value) {
+    if (value == 2 &&
+        server != null &&
+        DateTime.now().isAfter(server!.codeExpires)) {
+      server!.rotateCode();
+    }
     tab = value;
     notifyListeners();
   }
@@ -141,6 +146,60 @@ class AirLinkController extends ChangeNotifier {
   String get link => server == null || addresses.isEmpty
       ? ''
       : 'https://${addresses.first}:${server!.port}/#${server!.identity.fingerprint}';
+  String get pairingQr => server == null
+      ? ''
+      : PairingQr(
+          addresses: addresses,
+          port: server!.port,
+          fingerprint: server!.identity.fingerprint,
+          secret: server!.qrSecret,
+          expires: server!.codeExpires,
+        ).encode();
+
+  Future<void> connectQr(String payload) async {
+    final qr = PairingQr.parse(payload);
+    Object? failure;
+    for (final address in qr.addresses) {
+      try {
+        await connect(qr.peer(address).full, '', qrToken: qr.secret);
+        return;
+      } on SocketException catch (e) {
+        failure = e;
+      } on TimeoutException catch (e) {
+        failure = e;
+      }
+    }
+    throw failure ?? const SocketException('Receiver is unreachable');
+  }
+
+  Future<void> addMediaFiles(List<(File, String)> files) async {
+    if (busy) return;
+    busy = true;
+    notifyListeners();
+    try {
+      await host();
+      if (server == null) return;
+      for (final (file, name) in files) {
+        status(tr('Preparing $name…', 'جارٍ تجهيز $name…'));
+        final item = await server!.share(file, relativeName: name);
+        selected.removeWhere((f) => f.offer.id == item.offer.id);
+        selected.add(item);
+      }
+      tab = 1;
+      status(
+        tr(
+          '${selected.length} files ready to send.',
+          '${selected.length} ملفات جاهزة للإرسال.',
+        ),
+      );
+    } catch (e) {
+      status(describeError(e));
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   List<nsd.Service> get peers =>
       discovery?.services
           .where(
@@ -218,27 +277,34 @@ class AirLinkController extends ChangeNotifier {
         onIncoming: (value) {
           final previous = incoming;
           incoming = value;
-          if (!busy && (previous == null ||
-              (previous.status == IncomingBatchStatus.complete ||
-               previous.status == IncomingBatchStatus.cancelled) &&
-              value.status == IncomingBatchStatus.receiving)) {
+          if (!busy &&
+              (previous == null ||
+                  (previous.status == IncomingBatchStatus.complete ||
+                          previous.status == IncomingBatchStatus.cancelled) &&
+                      value.status == IncomingBatchStatus.receiving)) {
             tab = 3;
           }
           if (value.status == IncomingBatchStatus.receiving) {
-            _incomingRefresh ??= Timer.periodic(const Duration(milliseconds: 250), (_) {
-              if (incoming == null || incoming!.status != IncomingBatchStatus.receiving) {
-                _incomingRefresh?.cancel();
-                _incomingRefresh = null;
-              } else {
-                notifyListeners();
-              }
-            });
+            _incomingRefresh ??= Timer.periodic(
+              const Duration(milliseconds: 250),
+              (_) {
+                if (incoming == null ||
+                    incoming!.status != IncomingBatchStatus.receiving) {
+                  _incomingRefresh?.cancel();
+                  _incomingRefresh = null;
+                } else {
+                  notifyListeners();
+                }
+              },
+            );
           } else {
             _incomingRefresh?.cancel();
             _incomingRefresh = null;
           }
-          if (previous == null || previous.status != value.status ||
-              previous.completed != value.completed || previous.files.length != value.files.length) {
+          if (previous == null ||
+              previous.status != value.status ||
+              previous.completed != value.completed ||
+              previous.files.length != value.files.length) {
             notifyListeners();
           }
         },
@@ -308,7 +374,11 @@ class AirLinkController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> pick({bool folder = false, List<(String, String)>? pathsOverride}) async {
+  Future<void> pick({
+    bool folder = false,
+    FileType type = FileType.any,
+    List<(String, String)>? pathsOverride,
+  }) async {
     if (busy) return;
     busy = true;
     notifyListeners();
@@ -350,7 +420,7 @@ class AirLinkController extends ChangeNotifier {
           }
         }
       } else {
-        final result = await FilePicker.pickFiles();
+        final result = await FilePicker.pickFiles(type: type);
         for (final f in result) {
           if (f.path != null) paths.add((File(f.path!), f.name));
         }
@@ -376,7 +446,7 @@ class AirLinkController extends ChangeNotifier {
     }
   }
 
-  Future<void> connect(String link, String code) async {
+  Future<void> connect(String link, String code, {String? qrToken}) async {
     if (busy) return;
     busy = true;
     notifyListeners();
@@ -386,7 +456,9 @@ class AirLinkController extends ChangeNotifier {
       status(
         tr('Approve on the other device…', 'وافق على الطلب على الجهاز الآخر…'),
       );
-      final name = await next.pair(code);
+      final name = qrToken == null
+          ? await next.pair(code)
+          : await next.pairQr(qrToken);
       final catalog = await next.files();
       client?.close();
       client = next;
@@ -445,10 +517,17 @@ class AirLinkController extends ChangeNotifier {
         for (var offset = 0; offset < queue.length; offset += 50) {
           if (activeClient.paused) throw TransferCancelled();
           final batch = queue.skip(offset).take(50).toList();
-          await activeClient.announceUploads(batch.map((item) => item.offer).toList(), Platform.localHostname);
+          await activeClient.announceUploads(
+            batch.map((item) => item.offer).toList(),
+            Platform.localHostname,
+          );
           for (final item in batch) {
             if (activeClient.paused) throw TransferCancelled();
-            await activeClient.upload(item.file, item.offer, onProgress: report);
+            await activeClient.upload(
+              item.file,
+              item.offer,
+              onProgress: report,
+            );
             await record(item.offer.name, 'sent', item.file.path);
           }
         }
@@ -475,7 +554,9 @@ class AirLinkController extends ChangeNotifier {
   void cancelIncoming() => server?.cancelIncoming();
   void dismissIncoming() {
     if (incoming?.status == IncomingBatchStatus.receiving ||
-        incoming?.status == IncomingBatchStatus.paused) return;
+        incoming?.status == IncomingBatchStatus.paused) {
+      return;
+    }
     incoming = null;
     _incomingRefresh?.cancel();
     _incomingRefresh = null;

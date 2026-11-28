@@ -1,4 +1,10 @@
 import 'dart:async';
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
+import 'package:photo_manager/photo_manager.dart';
+import 'air_icon.dart';
+import 'media_picker.dart';
+import 'scan_receiver.dart';
 import 'package:airlink_core/airlink_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -118,8 +124,8 @@ class _AirLinkHomeState extends State<AirLinkHome> {
             title: Text(tr('Allow this device?', 'السماح لهذا الجهاز؟')),
             content: Text(
               tr(
-                'A device at $ip entered your code. Allow access to shared files and receiving?',
-                'أدخل جهاز بعنوان $ip رمزك. هل تسمح له بالوصول للملفات المشتركة والإرسال؟',
+                'A device at $ip scanned your QR or entered your browser code. Allow this device?',
+                'مسح جهاز بعنوان $ip رمزك أو أدخل رمز المتصفح. هل تسمح لهذا الجهاز؟',
               ),
             ),
             actions: [
@@ -144,136 +150,89 @@ class _AirLinkHomeState extends State<AirLinkHome> {
   }
 
   Future<void> connect([String? discovered]) async {
-    PeerLink? found;
-    if (discovered != null) {
-      try {
-        c.status(
-          tr(
-            'Reading nearby device identity…',
-            'جارٍ قراءة هوية الجهاز القريب…',
+    if (c.busy) return;
+    if (!ScanReceiverPage.supported) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            tr(
+              'Camera scanning is available on Android, iPhone and Mac. This device can display a receiver QR.',
+              'مسح الكاميرا متاح على أندرويد وآيفون وماك. هذا الجهاز يستطيع عرض رمز الاستقبال.',
+            ),
           ),
-        );
-        found = await PeerLink.inspect(Uri.parse('https://$discovered/'));
-      } catch (e) {
-        c.status(c.describeError(e));
-        return;
-      }
-      if (!mounted) return;
+        ),
+      );
+      return;
     }
-    final link = TextEditingController(), code = TextEditingController();
-    if (found != null) link.text = found.full;
-    bool verified = found == null;
-    bool connecting = false;
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => AlertDialog(
-          title: Text(tr('Connect securely', 'اتصال آمن')),
-          content: SizedBox(
-            width: 430,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (discovered != null)
-                    Text(tr('Nearby: $discovered', 'جهاز قريب: $discovered')),
-                  Text(
-                    tr(
-                      found == null
-                          ? 'Paste the full link shown on the other device, including its fingerprint after #.'
-                          : 'Compare this fingerprint with the part after # on the receiver screen before entering its code.',
-                      found == null
-                          ? 'الصق الرابط الكامل من الجهاز الآخر، بما فيه بصمة الشهادة بعد #.'
-                          : 'قارن هذه البصمة بالجزء بعد # في شاشة المستقبِل قبل إدخال رمزه.',
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  TextField(
-                    controller: link,
-                    readOnly: found != null,
-                    maxLines: 3,
-                    decoration: const InputDecoration(
-                      labelText: 'https://…/#…',
-                    ),
-                  ),
-                  if (found != null) ...[
-                    const SizedBox(height: 12),
-                    SelectableText(
-                      found.fingerprint,
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 12,
-                      ),
-                    ),
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: verified,
-                      onChanged: connecting
-                          ? null
-                          : (value) => update(() => verified = value ?? false),
-                      title: Text(
-                        tr(
-                          'I compared the fingerprint; it matches.',
-                          'قارنت البصمة وهي مطابقة.',
-                        ),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: code,
-                    keyboardType: TextInputType.number,
-                    maxLength: 6,
-                    obscureText: true,
-                    decoration: InputDecoration(
-                      labelText: tr('6-digit code', 'الرمز من 6 أرقام'),
-                    ),
-                  ),
-                  if (connecting) ...[
-                    const LinearProgressIndicator(),
-                    const SizedBox(height: 12),
-                    Text(
-                      tr(
-                        'Approve on the other device…',
-                        'وافق على الجهاز الآخر…',
-                      ),
-                    ),
-                  ],
-                ],
+    final payload = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => ScanReceiverPage(arabic: c.arabic)),
+    );
+    if (payload == null || !mounted) return;
+    try {
+      await c.connectQr(payload);
+      if (c.selected.isNotEmpty) await c.transfer();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(c.describeError(e))));
+      }
+    }
+  }
+
+  Future<void> chooseMedia(RequestType type, FileType fileType) async {
+    if (!MediaPickerPage.supported ||
+        (Platform.isIOS && type == RequestType.audio)) {
+      await c.pick(type: fileType);
+      return;
+    }
+    final assets = await Navigator.push<List<AssetEntity>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => MediaPickerPage(arabic: c.arabic, type: type),
+      ),
+    );
+    if (assets == null || assets.isEmpty || !mounted) return;
+    final files = <(File, String)>[];
+    int unavailable = 0;
+    c.busy = true;
+    c.status(tr('Preparing selected media…', 'جارٍ تجهيز الوسائط المحددة…'));
+    try {
+      for (final asset in assets) {
+        if (!mounted) return;
+        if (Platform.isIOS && !await asset.isLocallyAvailable()) {
+          unavailable++;
+          continue;
+        }
+        final file = await asset.originFile;
+        if (file == null) {
+          unavailable++;
+          continue;
+        }
+        files.add((file, asset.title ?? file.uri.pathSegments.last));
+      }
+      c.busy = false;
+      await c.addMediaFiles(files);
+      if (mounted) setState(() => selectedPage = 0);
+      if (unavailable > 0 && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              tr(
+                '$unavailable files are not available locally and were skipped.',
+                'تم تخطي $unavailable ملفات غير متاحة محليًا.',
               ),
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: connecting ? null : () => Navigator.pop(ctx),
-              child: Text(tr('Cancel', 'إلغاء')),
-            ),
-            FilledButton(
-              onPressed: connecting || !verified
-                  ? null
-                  : () async {
-                      update(() => connecting = true);
-                      try {
-                        await c.connect(link.text, code.text.trim());
-                        if (ctx.mounted) Navigator.pop(ctx);
-                      } catch (e) {
-                        if (ctx.mounted && mounted) {
-                          update(() => connecting = false);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(c.describeError(e))),
-                          );
-                        }
-                      }
-                    },
-              child: Text(tr('Pair', 'اقتران')),
-            ),
-          ],
-        ),
-      ),
-    );
-    await Future<void>.delayed(const Duration(milliseconds: 400));
-    link.dispose();
-    code.dispose();
+        );
+      }
+    } catch (e) {
+      c.status(c.describeError(e));
+    } finally {
+      c.busy = false;
+      c.notifyListeners();
+    }
   }
 
   String size(num bytes) => bytes >= 1073741824
@@ -311,7 +270,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
   Widget badge(IconData icon, String label) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      Icon(icon, color: neon, size: 15),
+      AirIcon(icon, color: neon, size: 15),
       const SizedBox(width: 8),
       Flexible(
         child: Text(label, style: const TextStyle(fontSize: 12, color: neon)),
@@ -326,7 +285,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
         color: neon.withValues(alpha: .1),
         borderRadius: BorderRadius.circular(14),
       ),
-      child: const Icon(Icons.insert_drive_file_outlined, color: neon),
+      child: const AirIcon(Icons.insert_drive_file_outlined, color: neon),
     ),
     title: Text(f.name, maxLines: 2, overflow: TextOverflow.ellipsis),
     subtitle: Text(size(f.size)),
@@ -339,7 +298,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
         IconButton(
           tooltip: tr('Previous files', 'الملفات السابقة'),
           onPressed: page > 0 ? () => onChanged(page - 1) : null,
-          icon: const Icon(Icons.chevron_left),
+          icon: const AirIcon(Icons.chevron_left),
         ),
         Expanded(
           child: Text(
@@ -350,7 +309,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
         IconButton(
           tooltip: tr('Next files', 'الملفات التالية'),
           onPressed: (page + 1) * 50 < total ? () => onChanged(page + 1) : null,
-          icon: const Icon(Icons.chevron_right),
+          icon: const AirIcon(Icons.chevron_right),
         ),
       ],
     );
@@ -371,7 +330,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, color: green ? ink : neon, size: 38),
+            AirIcon(icon, color: green ? ink : neon, size: 38),
             const SizedBox(height: 30),
             Text(
               title,
@@ -422,7 +381,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
             Icons.north_east_rounded,
             tr('Send files', 'إرسال الملفات'),
             tr('Choose. Connect. Send.', 'اختر. اتصل. أرسل.'),
-            () => chooseFiles(),
+            () => c.go(1),
             true,
           );
           final receive = action(
@@ -450,7 +409,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
       card(
         Row(
           children: [
-            const Icon(Icons.shield_outlined, color: neon),
+            const AirIcon(Icons.shield_outlined, color: neon),
             const SizedBox(width: 16),
             Expanded(
               child: Text(
@@ -481,7 +440,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
                     await c.host();
                     await c.discover();
                   },
-            icon: const Icon(Icons.refresh),
+            icon: const AirIcon(Icons.refresh),
           ),
         ],
       ),
@@ -490,8 +449,8 @@ class _AirLinkHomeState extends State<AirLinkHome> {
           padding: const EdgeInsets.symmetric(vertical: 18),
           child: Text(
             tr(
-              'Connect to the same Wi-Fi, then refresh.\nYou can always use a link or QR.',
-              'اتصل بنفس شبكة Wi-Fi ثم حدّث.\nيمكنك دائمًا استخدام الرابط أو QR.',
+              'Connect to the same Wi-Fi, then refresh.\nThe sender scans the receiver QR.',
+              'اتصل بنفس شبكة Wi-Fi ثم حدّث.\nالمرسِل يمسح رمز المستقبِل.',
             ),
             style: const TextStyle(color: muted, height: 1.6),
           ),
@@ -500,17 +459,17 @@ class _AirLinkHomeState extends State<AirLinkHome> {
         final address = s.addresses?.firstOrNull?.address ?? s.host ?? '';
         return ListTile(
           contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.devices, color: neon),
+          leading: const AirIcon(Icons.devices, color: neon),
           title: Text(s.name ?? 'AirLink'),
           subtitle: Text('$address:${s.port}'),
-          trailing: const Icon(Icons.chevron_right),
+          trailing: const AirIcon(Icons.chevron_right),
           onTap: c.busy ? null : () => connect('$address:${s.port}'),
         );
       }),
       OutlinedButton.icon(
         onPressed: c.busy ? null : () => connect(),
-        icon: const Icon(Icons.link),
-        label: Text(tr('Connect with a link', 'اتصال عبر الرابط')),
+        icon: const AirIcon(Icons.qr_code_scanner),
+        label: Text(tr('Scan receiver QR', 'مسح رمز المستقبِل')),
       ),
     ],
   );
@@ -520,22 +479,43 @@ class _AirLinkHomeState extends State<AirLinkHome> {
       heading(
         tr('Ready to send.', 'جاهز للإرسال.'),
         tr(
-          'Choose files or a folder. Pair with a nearby device, or share through your browser link.',
-          'اختر ملفات أو مجلدًا. اقترن بجهاز قريب أو شارك عبر رابط المتصفح.',
+          'Choose photos, videos, music or files. Then scan the receiver QR.',
+          'اختر الصور أو الفيديو أو الأغاني أو الملفات، ثم امسح رمز المستقبِل.',
         ),
       ),
       Wrap(
-        spacing: 12,
-        runSpacing: 12,
+        spacing: 10,
+        runSpacing: 10,
         children: [
           FilledButton.icon(
+            onPressed: c.busy || !c.ready
+                ? null
+                : () => chooseMedia(RequestType.image, FileType.image),
+            icon: const AirIcon(Icons.photo_library_outlined),
+            label: Text(tr('Photos', 'الصور')),
+          ),
+          OutlinedButton.icon(
+            onPressed: c.busy || !c.ready
+                ? null
+                : () => chooseMedia(RequestType.video, FileType.video),
+            icon: const AirIcon(Icons.videocam_outlined),
+            label: Text(tr('Videos', 'الفيديو')),
+          ),
+          OutlinedButton.icon(
+            onPressed: c.busy || !c.ready
+                ? null
+                : () => chooseMedia(RequestType.audio, FileType.audio),
+            icon: const AirIcon(Icons.music_note_outlined),
+            label: Text(tr('Music', 'الأغاني')),
+          ),
+          OutlinedButton.icon(
             onPressed: c.busy || !c.ready ? null : () => chooseFiles(),
-            icon: const Icon(Icons.add),
-            label: Text(tr('Add files', 'إضافة ملفات')),
+            icon: const AirIcon(Icons.insert_drive_file_outlined),
+            label: Text(tr('Files', 'الملفات')),
           ),
           OutlinedButton.icon(
             onPressed: c.busy || !c.ready ? null : () => c.pick(folder: true),
-            icon: const Icon(Icons.create_new_folder_outlined),
+            icon: const AirIcon(Icons.create_new_folder_outlined),
             label: Text(tr('Add folder', 'إضافة مجلد')),
           ),
         ],
@@ -549,6 +529,31 @@ class _AirLinkHomeState extends State<AirLinkHome> {
               'ستظهر ملفاتك المختارة هنا.',
             ),
           ),
+        ),
+      if (c.selected.isNotEmpty)
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                tr(
+                  '${c.selected.length} selected files',
+                  '${c.selected.length} ملفات محددة',
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: c.busy
+                  ? null
+                  : () {
+                      for (final f in c.selected) {
+                        c.server?.shared.remove(f.offer.id);
+                      }
+                      c.selected.clear();
+                      c.notifyListeners();
+                    },
+              child: Text(tr('Clear selection', 'إلغاء التحديد')),
+            ),
+          ],
         ),
       ...c.selected
           .skip(selectedPage * 50)
@@ -565,7 +570,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
                         c.server?.shared.remove(f.offer.id);
                         c.notifyListeners();
                       },
-                icon: const Icon(Icons.close),
+                icon: const AirIcon(Icons.close),
               ),
             ),
           ),
@@ -575,23 +580,26 @@ class _AirLinkHomeState extends State<AirLinkHome> {
         (page) => setState(() => selectedPage = page),
       ),
       const SizedBox(height: 22),
-      if (c.client == null)
-        OutlinedButton.icon(
-          onPressed: c.busy ? null : () => connect(),
-          icon: const Icon(Icons.link),
-          label: Text(tr('Choose a device', 'اختيار جهاز')),
-        )
-      else
-        FilledButton.icon(
-          onPressed: c.busy || c.selected.isEmpty ? null : () => c.transfer(),
-          icon: const Icon(Icons.send_rounded),
-          label: Text(tr('Send to ${c.peerName}', 'إرسال إلى ${c.peerName}')),
+      FilledButton.icon(
+        onPressed: c.busy || c.selected.isEmpty
+            ? null
+            : c.client == null
+            ? () => connect()
+            : () => c.transfer(),
+        icon: const AirIcon(Icons.qr_code_scanner),
+        label: Text(
+          c.client == null
+              ? tr('Scan receiver QR & send', 'مسح رمز المستقبِل والإرسال')
+              : tr(
+                  'Send / resume to ${c.peerName}',
+                  'إرسال / استكمال إلى ${c.peerName}',
+                ),
         ),
-      if (c.server != null)
-        TextButton.icon(
-          onPressed: () => c.go(2),
-          icon: const Icon(Icons.qr_code),
-          label: Text(tr('Show browser sharing link', 'إظهار رابط المتصفح')),
+      ),
+      if (c.client != null)
+        TextButton(
+          onPressed: c.busy ? null : () => connect(),
+          child: Text(tr('Scan another receiver', 'مسح رمز مستقبِل آخر')),
         ),
     ],
   );
@@ -599,26 +607,23 @@ class _AirLinkHomeState extends State<AirLinkHome> {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       heading(
-        tr('A little closer.\nA lot connected.', 'مسافة أقرب.\nاتصال أسهل.'),
+        tr('Ready to receive.', 'جاهز للاستقبال.'),
         tr(
-          'Open this link on another device on the same Wi-Fi. Enter the code and approve here.',
-          'افتح الرابط على جهاز بنفس شبكة Wi-Fi. أدخل الرمز ووافق على الطلب هنا.',
+          'The sender selects files, then scans this QR. Keep both devices on the same Wi-Fi or hotspot.',
+          'المرسِل يحدد الملفات ثم يمسح هذا الرمز. وصّل الجهازين بنفس شبكة Wi-Fi أو نقطة الاتصال.',
         ),
       ),
       if (c.server == null)
         FilledButton.icon(
           onPressed: c.starting || !c.ready ? null : c.host,
-          icon: const Icon(Icons.wifi),
+          icon: const AirIcon(Icons.wifi),
           label: Text(tr('Start receiving', 'بدء الاستقبال')),
         )
       else
         card(
           Column(
             children: [
-              badge(
-                Icons.lock_outline,
-                tr('TLS ENCRYPTED', 'مشفّر بواسطة TLS'),
-              ),
+              badge(Icons.lock_outline, tr('TLS ENCRYPTED', 'اتصال مشفّر')),
               const SizedBox(height: 24),
               Container(
                 padding: const EdgeInsets.all(14),
@@ -627,20 +632,15 @@ class _AirLinkHomeState extends State<AirLinkHome> {
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: QrImageView(
-                  data: c.link,
-                  size: 190,
+                  data: c.pairingQr,
+                  size: 230,
                   backgroundColor: Colors.white,
                 ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 18),
               Text(
-                c.server!.code,
-                style: const TextStyle(
-                  fontSize: 36,
-                  letterSpacing: 8,
-                  fontWeight: FontWeight.bold,
-                  color: neon,
-                ),
+                tr('The sender scans this code', 'المرسِل يمسح هذا الرمز'),
+                style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               TextButton(
                 onPressed: () {
@@ -649,89 +649,60 @@ class _AirLinkHomeState extends State<AirLinkHome> {
                 },
                 child: Text(
                   tr(
-                    'New code · valid for 10 minutes',
-                    'رمز جديد · صالح لمدة 10 دقائق',
+                    'Refresh QR · valid for 10 minutes',
+                    'تجديد الرمز · صالح لمدة ١٠ دقائق',
                   ),
                 ),
               ),
-              SelectableText(
-                c.link,
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 12, height: 1.8),
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: () => Clipboard.setData(ClipboardData(text: c.link)),
-                icon: const Icon(Icons.copy, size: 18),
-                label: Text(tr('Copy secure link', 'نسخ الرابط الآمن')),
-              ),
-              if (c.addresses.length > 1) ...[
-                const SizedBox(height: 12),
-                Text(tr('Other network addresses', 'عناوين الشبكة الأخرى')),
-                ...c.addresses
-                    .skip(1)
-                    .map(
-                      (a) => TextButton(
-                        onPressed: () => Clipboard.setData(
-                          ClipboardData(
-                            text:
-                                'https://$a:${c.server!.port}/#${c.server!.identity.fingerprint}',
-                          ),
-                        ),
-                        child: Text('https://$a:${c.server!.port}'),
-                      ),
-                    ),
-              ],
-              const SizedBox(height: 16),
               Text(
                 tr(
-                  'Browsers show a local certificate warning. Compare its SHA-256 fingerprint with the one after # before continuing. Keep AirLink open during reception.',
-                  'يعرض المتصفح تحذير شهادة محلية. قارن بصمة SHA-256 بالبصمة بعد # قبل المتابعة. أبقِ AirLink مفتوحًا أثناء الاستقبال.',
+                  'Approve the sender here when prompted. Keep AirLink open during the transfer.',
+                  'وافق على المرسِل هنا عند ظهور الطلب، وأبقِ AirLink مفتوحًا أثناء النقل.',
                 ),
-                style: const TextStyle(color: muted, fontSize: 12, height: 1.7),
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: muted, fontSize: 13, height: 1.6),
               ),
             ],
           ),
         ),
-      const SizedBox(height: 24),
-      OutlinedButton.icon(
-        onPressed: c.busy ? null : () => connect(),
-        icon: const Icon(Icons.link),
-        label: Text(
-          tr('Receive from another AirLink', 'استقبال من AirLink آخر'),
-        ),
-      ),
-      if (c.client != null) ...[
-        const SizedBox(height: 18),
-        Row(
+      if (c.server != null)
+        ExpansionTile(
+          title: Text(tr('Browser compatibility', 'التوافق مع المتصفح')),
+          trailing: const AirIcon(Icons.arrow_drop_down),
           children: [
-            Expanded(child: Text(c.peerName)),
-            IconButton(
-              tooltip: tr('Refresh', 'تحديث'),
-              onPressed: c.busy ? null : c.refreshFiles,
-              icon: const Icon(Icons.refresh),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  Text(
+                    tr(
+                      'For devices without AirLink only. Open the address in a browser, compare the certificate fingerprint, enter this browser code and approve here.',
+                      'للأجهزة التي لا يوجد عليها AirLink فقط. افتح العنوان في المتصفح وقارن بصمة الشهادة، ثم أدخل رمز المتصفح ووافق هنا.',
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  SelectableText(c.link, textAlign: TextAlign.center),
+                  Text(
+                    c.server!.code,
+                    style: const TextStyle(
+                      fontSize: 28,
+                      color: neon,
+                      letterSpacing: 5,
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () =>
+                        Clipboard.setData(ClipboardData(text: c.link)),
+                    icon: const AirIcon(Icons.copy),
+                    label: Text(
+                      tr('Copy browser address', 'نسخ عنوان المتصفح'),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
-        ...c.remoteFiles
-            .skip(remotePage * 50)
-            .take(50)
-            .map(
-              (f) => fileRow(
-                f,
-                IconButton(
-                  tooltip: tr('Download', 'تنزيل'),
-                  onPressed: c.busy ? null : () => c.transfer(download: f),
-                  icon: const Icon(Icons.download, color: neon),
-                ),
-              ),
-            ),
-        pager(
-          c.remoteFiles.length,
-          remotePage,
-          (page) => setState(() => remotePage = page),
-        ),
-      ],
     ],
   );
   Widget incomingView(IncomingTransfer incoming) {
@@ -739,191 +710,382 @@ class _AirLinkHomeState extends State<AirLinkHome> {
     final receiving = status == IncomingBatchStatus.receiving;
     final paused = status == IncomingBatchStatus.paused;
     final complete = status == IncomingBatchStatus.complete;
-    final fresh = DateTime.now().difference(incoming.updatedAt) <= const Duration(seconds: 5);
+    final fresh =
+        DateTime.now().difference(incoming.updatedAt) <=
+        const Duration(seconds: 5);
     final speed = fresh && receiving ? incoming.bytesPerSecond : 0.0;
     final remaining = incoming.remaining;
-    final verifying = incoming.files.any((f) => f.status == IncomingFileStatus.verifying);
-    final hasFailure = incoming.files.any((f) => f.status == IncomingFileStatus.failed);
-    String stateLabel = paused ? tr('Paused', 'متوقف مؤقتًا')
-        : status == IncomingBatchStatus.cancelled ? tr('Cancelled', 'ملغى')
-        : complete ? tr('Verified', 'تم التحقق')
-        : verifying ? tr('Verifying…', 'جارٍ التحقق…')
-        : hasFailure ? tr('Retry required', 'يلزم إعادة المحاولة')
-        : fresh ? tr('Receiving', 'جارٍ الاستقبال') : tr('Waiting for sender', 'بانتظار المرسل');
-    final eta = remaining == null ? '—' :
-        '${remaining.inMinutes.toString().padLeft(2, '0')}:${(remaining.inSeconds % 60).toString().padLeft(2, '0')}';
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(children: [
-        const Icon(Icons.south_west_rounded, color: neon, size: 28),
-        const SizedBox(width: 12),
-        Expanded(child: Text(tr('Receiving files', 'استقبال الملفات'),
-          style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold))),
-        Text(stateLabel, style: const TextStyle(color: neon)),
-      ]),
-      const SizedBox(height: 18),
-      card(Row(children: [
-        const Icon(Icons.devices, color: neon, size: 34), const SizedBox(width: 16),
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(incoming.sender, maxLines: 2, overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-          Text(incoming.address == incoming.sender ? tr('Local network', 'الشبكة المحلية') : incoming.address,
-            style: const TextStyle(color: muted)),
-        ])),
-      ])),
-      const SizedBox(height: 16),
-      card(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(incoming.knownQueue ? tr('OVERALL PROGRESS', 'التقدم الإجمالي')
-          : tr('RECEIVED SO FAR', 'المستلم حتى الآن'),
-          style: const TextStyle(color: muted, fontWeight: FontWeight.w600)),
-        const SizedBox(height: 12),
-        Wrap(spacing: 20, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-          if (incoming.knownQueue) Text('${(incoming.fraction * 100).round()}%',
-            style: const TextStyle(color: neon, fontSize: 44, fontWeight: FontWeight.bold)),
-          Text(incoming.knownQueue ? '${size(incoming.done)} / ${size(incoming.total)}'
-            : size(incoming.done), style: const TextStyle(fontSize: 18)),
-        ]),
-        const SizedBox(height: 14),
-        if (incoming.knownQueue) LinearProgressIndicator(value: incoming.fraction, minHeight: 10, borderRadius: BorderRadius.circular(8)),
-        const SizedBox(height: 22),
-        Wrap(spacing: 28, runSpacing: 14, children: [
-          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('${size(speed)}/s', style: const TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
-            Text(tr('Transfer speed', 'سرعة النقل'), style: const TextStyle(color: muted)),
-          ]),
-          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(eta, style: const TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
-            Text(tr('Time remaining', 'الوقت المتبقي'), style: const TextStyle(color: muted)),
-          ]),
-        ]),
-        const SizedBox(height: 22),
-        Wrap(spacing: 12, runSpacing: 12, children: [
-          if (receiving || paused) FilledButton.icon(
-            onPressed: paused ? c.resumeIncoming : c.pauseIncoming,
-            icon: Icon(paused ? Icons.play_arrow : Icons.pause),
-            label: Text(paused ? tr('Resume', 'استئناف') : tr('Pause', 'إيقاف مؤقت')),
-          ),
-          if (receiving || paused) OutlinedButton.icon(
-            icon: const Icon(Icons.close), label: Text(tr('Cancel', 'إلغاء')),
-            onPressed: () async {
-              final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
-                title: Text(tr('Cancel reception?', 'إلغاء الاستقبال؟')),
-                content: Text(tr('The sender will be disconnected. Verified files and saved chunks will remain.',
-                  'سيتم قطع اتصال المرسل. ستبقى الملفات الموثقة والأجزاء المحفوظة.')),
-                actions: [
-                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Keep receiving', 'متابعة الاستقبال'))),
-                  FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Cancel transfer', 'إلغاء النقل'))),
-                ],
-              ));
-              if (confirmed == true && mounted) c.cancelIncoming();
-            },
-          ),
-          if (!receiving && !paused) OutlinedButton(
-            onPressed: c.dismissIncoming, child: Text(tr('Done', 'تم')),
-          ),
-        ]),
-        if (paused) Padding(padding: const EdgeInsets.only(top: 12), child: Text(
-          tr('Current chunks may finish. Resume to continue; older senders may need to retry.',
-            'قد تكتمل الأجزاء الجارية. استأنف للمتابعة؛ قد يحتاج المرسل القديم لإعادة المحاولة.'),
-          style: const TextStyle(color: muted),
-        )),
-      ])),
-      const SizedBox(height: 22),
-      Row(children: [
-        Expanded(child: Text(tr('Incoming files', 'الملفات الواردة'),
-          style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w600))),
-        Text(incoming.knownQueue ? '${incoming.completed}/${incoming.files.length}' : '${incoming.completed} ${tr('verified', 'تم التحقق')}',
-          style: const TextStyle(color: muted)),
-      ]),
-      const SizedBox(height: 12),
-      for (final item in incoming.files) ...[
-        card(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            const Icon(Icons.insert_drive_file_outlined, color: neon),
+    final verifying = incoming.files.any(
+      (f) => f.status == IncomingFileStatus.verifying,
+    );
+    final hasFailure = incoming.files.any(
+      (f) => f.status == IncomingFileStatus.failed,
+    );
+    String stateLabel = paused
+        ? tr('Paused', 'متوقف مؤقتًا')
+        : status == IncomingBatchStatus.cancelled
+        ? tr('Cancelled', 'ملغى')
+        : complete
+        ? tr('Verified', 'تم التحقق')
+        : verifying
+        ? tr('Verifying…', 'جارٍ التحقق…')
+        : hasFailure
+        ? tr('Retry required', 'يلزم إعادة المحاولة')
+        : fresh
+        ? tr('Receiving', 'جارٍ الاستقبال')
+        : tr('Waiting for sender', 'بانتظار المرسل');
+    final eta = remaining == null
+        ? '—'
+        : '${remaining.inMinutes.toString().padLeft(2, '0')}:${(remaining.inSeconds % 60).toString().padLeft(2, '0')}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const AirIcon(Icons.south_west_rounded, color: neon, size: 28),
             const SizedBox(width: 12),
-            Expanded(child: Text(item.offer.name, maxLines: 2, overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w600))),
-            const SizedBox(width: 8),
-            if (item.status == IncomingFileStatus.complete)
-              const Icon(Icons.verified, color: neon)
-            else Text(switch (item.status) {
-              IncomingFileStatus.waiting => tr('Waiting', 'بالانتظار'),
-              IncomingFileStatus.verifying => tr('Verifying', 'التحقق'),
-              IncomingFileStatus.failed => tr('Failed', 'فشل'),
-              _ => '${(item.fraction * 100).round()}%',
-            }, style: const TextStyle(color: neon)),
-          ]),
-          const SizedBox(height: 10),
-          Text(item.status == IncomingFileStatus.complete
-            ? '${size(item.offer.size)} · ${tr('SHA-256 verified', 'تم التحقق بـ SHA-256')}'
-            : '${size(item.done)} / ${size(item.offer.size)}',
-            style: const TextStyle(color: muted)),
-          if (item.status == IncomingFileStatus.receiving || item.status == IncomingFileStatus.verifying) ...[
-            const SizedBox(height: 10),
-            LinearProgressIndicator(value: item.status == IncomingFileStatus.verifying ? null : item.fraction,
-              minHeight: 6, borderRadius: BorderRadius.circular(6)),
+            Expanded(
+              child: Text(
+                tr('Receiving files', 'استقبال الملفات'),
+                style: const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            Text(stateLabel, style: const TextStyle(color: neon)),
           ],
-        ])),
-        const SizedBox(height: 8),
-      ],
-    ]);
-  }
-
-  Widget activity() => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      if (!c.busy && c.incoming != null) incomingView(c.incoming!) else
-      heading(
-        tr('In motion.', 'ملفاتك في الطريق.'),
-        tr(
-          'Real speed. Verified files. Resume when you reconnect.',
-          'سرعة فعلية. ملفات موثّقة. استئناف عند إعادة الاتصال.',
         ),
-      ),
-      if (c.busy || c.incoming == null)
-        if (c.progress case final progress?)
+        const SizedBox(height: 18),
+        card(
+          Row(
+            children: [
+              const AirIcon(Icons.devices, color: neon, size: 34),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      incoming.sender,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Text(
+                      incoming.address == incoming.sender
+                          ? tr('Local network', 'الشبكة المحلية')
+                          : incoming.address,
+                      style: const TextStyle(color: muted),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
         card(
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                progress.name,
+                incoming.knownQueue
+                    ? tr('OVERALL PROGRESS', 'التقدم الإجمالي')
+                    : tr('RECEIVED SO FAR', 'المستلم حتى الآن'),
                 style: const TextStyle(
-                  fontSize: 20,
+                  color: muted,
                   fontWeight: FontWeight.w600,
                 ),
               ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 20,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (incoming.knownQueue)
+                    Text(
+                      '${(incoming.fraction * 100).round()}%',
+                      style: const TextStyle(
+                        color: neon,
+                        fontSize: 44,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  Text(
+                    incoming.knownQueue
+                        ? '${size(incoming.done)} / ${size(incoming.total)}'
+                        : size(incoming.done),
+                    style: const TextStyle(fontSize: 18),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              if (incoming.knownQueue)
+                LinearProgressIndicator(
+                  value: incoming.fraction,
+                  minHeight: 10,
+                  borderRadius: BorderRadius.circular(8),
+                ),
               const SizedBox(height: 22),
-              LinearProgressIndicator(
-                value: progress.fraction,
-                minHeight: 8,
-                borderRadius: BorderRadius.circular(8),
+              Wrap(
+                spacing: 28,
+                runSpacing: 14,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${size(speed)}/s',
+                        style: const TextStyle(
+                          fontSize: 25,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        tr('Transfer speed', 'سرعة النقل'),
+                        style: const TextStyle(color: muted),
+                      ),
+                    ],
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        eta,
+                        style: const TextStyle(
+                          fontSize: 25,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        tr('Time remaining', 'الوقت المتبقي'),
+                        style: const TextStyle(color: muted),
+                      ),
+                    ],
+                  ),
+                ],
               ),
-              const SizedBox(height: 16),
-              Text(
-                '${(progress.fraction * 100).toStringAsFixed(0)}% · ${size(progress.done)} / ${size(progress.total)}',
+              const SizedBox(height: 22),
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                  if (receiving || paused)
+                    FilledButton.icon(
+                      onPressed: paused ? c.resumeIncoming : c.pauseIncoming,
+                      icon: AirIcon(paused ? Icons.play_arrow : Icons.pause),
+                      label: Text(
+                        paused
+                            ? tr('Resume', 'استئناف')
+                            : tr('Pause', 'إيقاف مؤقت'),
+                      ),
+                    ),
+                  if (receiving || paused)
+                    OutlinedButton.icon(
+                      icon: const AirIcon(Icons.close),
+                      label: Text(tr('Cancel', 'إلغاء')),
+                      onPressed: () async {
+                        final confirmed = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: Text(
+                              tr('Cancel reception?', 'إلغاء الاستقبال؟'),
+                            ),
+                            content: Text(
+                              tr(
+                                'The sender will be disconnected. Verified files and saved chunks will remain.',
+                                'سيتم قطع اتصال المرسل. ستبقى الملفات الموثقة والأجزاء المحفوظة.',
+                              ),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, false),
+                                child: Text(
+                                  tr('Keep receiving', 'متابعة الاستقبال'),
+                                ),
+                              ),
+                              FilledButton(
+                                onPressed: () => Navigator.pop(ctx, true),
+                                child: Text(
+                                  tr('Cancel transfer', 'إلغاء النقل'),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (confirmed == true && mounted) c.cancelIncoming();
+                      },
+                    ),
+                  if (!receiving && !paused)
+                    OutlinedButton(
+                      onPressed: c.dismissIncoming,
+                      child: Text(tr('Done', 'تم')),
+                    ),
+                ],
               ),
-              const SizedBox(height: 8),
-              Text(
-                '${size(progress.bytesPerSecond)}/s · ${progress.remaining?.inSeconds ?? '—'} ${tr('s left', 'ثانية متبقية')} · ${progress.workers} ${tr('connections', 'اتصالات')}',
-                style: const TextStyle(color: neon),
-              ),
-              const SizedBox(height: 18),
-              if (c.busy)
-                OutlinedButton.icon(
-                  onPressed: c.pause,
-                  icon: const Icon(Icons.pause),
-                  label: Text(tr('Pause', 'إيقاف مؤقت')),
-                )
-              else
-                Text(
-                  tr(
-                    'Send or download the same file again to resume.',
-                    'أرسل أو نزّل نفس الملف مجددًا للاستئناف.',
+              if (paused)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text(
+                    tr(
+                      'Current chunks may finish. Resume to continue; older senders may need to retry.',
+                      'قد تكتمل الأجزاء الجارية. استأنف للمتابعة؛ قد يحتاج المرسل القديم لإعادة المحاولة.',
+                    ),
+                    style: const TextStyle(color: muted),
                   ),
                 ),
             ],
           ),
         ),
+        const SizedBox(height: 22),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                tr('Incoming files', 'الملفات الواردة'),
+                style: const TextStyle(
+                  fontSize: 21,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            Text(
+              incoming.knownQueue
+                  ? '${incoming.completed}/${incoming.files.length}'
+                  : '${incoming.completed} ${tr('verified', 'تم التحقق')}',
+              style: const TextStyle(color: muted),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        for (final item in incoming.files) ...[
+          card(
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const AirIcon(
+                      Icons.insert_drive_file_outlined,
+                      color: neon,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        item.offer.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (item.status == IncomingFileStatus.complete)
+                      const AirIcon(Icons.verified, color: neon)
+                    else
+                      Text(switch (item.status) {
+                        IncomingFileStatus.waiting => tr(
+                          'Waiting',
+                          'بالانتظار',
+                        ),
+                        IncomingFileStatus.verifying => tr(
+                          'Verifying',
+                          'التحقق',
+                        ),
+                        IncomingFileStatus.failed => tr('Failed', 'فشل'),
+                        _ => '${(item.fraction * 100).round()}%',
+                      }, style: const TextStyle(color: neon)),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  item.status == IncomingFileStatus.complete
+                      ? '${size(item.offer.size)} · ${tr('SHA-256 verified', 'تم التحقق بـ SHA-256')}'
+                      : '${size(item.done)} / ${size(item.offer.size)}',
+                  style: const TextStyle(color: muted),
+                ),
+                if (item.status == IncomingFileStatus.receiving ||
+                    item.status == IncomingFileStatus.verifying) ...[
+                  const SizedBox(height: 10),
+                  LinearProgressIndicator(
+                    value: item.status == IncomingFileStatus.verifying
+                        ? null
+                        : item.fraction,
+                    minHeight: 6,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
+      ],
+    );
+  }
+
+  Widget activity() => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      if (!c.busy && c.incoming != null)
+        incomingView(c.incoming!)
+      else
+        heading(
+          tr('In motion.', 'ملفاتك في الطريق.'),
+          tr(
+            'Real speed. Verified files. Resume when you reconnect.',
+            'سرعة فعلية. ملفات موثّقة. استئناف عند إعادة الاتصال.',
+          ),
+        ),
+      if (c.busy || c.incoming == null)
+        if (c.progress case final progress?)
+          card(
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  progress.name,
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 22),
+                LinearProgressIndicator(
+                  value: progress.fraction,
+                  minHeight: 8,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  '${(progress.fraction * 100).toStringAsFixed(0)}% · ${size(progress.done)} / ${size(progress.total)}',
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '${size(progress.bytesPerSecond)}/s · ${progress.remaining?.inSeconds ?? '—'} ${tr('s left', 'ثانية متبقية')} · ${progress.workers} ${tr('connections', 'اتصالات')}',
+                  style: const TextStyle(color: neon),
+                ),
+                const SizedBox(height: 18),
+                if (c.busy)
+                  OutlinedButton.icon(
+                    onPressed: c.pause,
+                    icon: const AirIcon(Icons.pause),
+                    label: Text(tr('Pause', 'إيقاف مؤقت')),
+                  )
+                else
+                  Text(
+                    tr(
+                      'Send or download the same file again to resume.',
+                      'أرسل أو نزّل نفس الملف مجددًا للاستئناف.',
+                    ),
+                  ),
+              ],
+            ),
+          ),
       const SizedBox(height: 28),
       Text(
         tr('Transfer history', 'سجل النقل'),
@@ -941,7 +1103,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
       ...c.history.map(
         (h) => ListTile(
           contentPadding: EdgeInsets.zero,
-          leading: Icon(
+          leading: AirIcon(
             h['direction'] == 'sent' ? Icons.north_east : Icons.south_west,
             color: neon,
           ),
@@ -951,7 +1113,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
             style: const TextStyle(fontSize: 12),
           ),
           isThreeLine: true,
-          trailing: const Icon(Icons.verified_outlined, size: 18),
+          trailing: const AirIcon(Icons.verified_outlined, size: 18),
         ),
       ),
     ],
@@ -971,7 +1133,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
           children: [
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.language, color: neon),
+              leading: const AirIcon(Icons.language, color: neon),
               title: Text(tr('Language', 'اللغة')),
               trailing: TextButton(
                 onPressed: () {
@@ -982,7 +1144,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
             ),
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.folder_outlined, color: neon),
+              leading: const AirIcon(Icons.folder_outlined, color: neon),
               title: Text(tr('Received files', 'الملفات المستلمة')),
               subtitle: SelectableText(c.store?.root.path ?? '…'),
               trailing: IconButton(
@@ -990,12 +1152,12 @@ class _AirLinkHomeState extends State<AirLinkHome> {
                 onPressed: () => Clipboard.setData(
                   ClipboardData(text: c.store?.root.path ?? ''),
                 ),
-                icon: const Icon(Icons.copy, size: 18),
+                icon: const AirIcon(Icons.copy, size: 18),
               ),
             ),
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.shield_outlined, color: neon),
+              leading: const AirIcon(Icons.shield_outlined, color: neon),
               title: Text(tr('Security', 'الأمان')),
               subtitle: Text(
                 tr(
@@ -1006,7 +1168,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
             ),
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.speed, color: neon),
+              leading: const AirIcon(Icons.speed, color: neon),
               title: Text(tr('Automatic tuning', 'الضبط التلقائي')),
               subtitle: Text(
                 tr(
@@ -1021,8 +1183,8 @@ class _AirLinkHomeState extends State<AirLinkHome> {
       const SizedBox(height: 22),
       Text(
         tr(
-          'AirLink 1.0.0\nNo VIP. No accounts. No cloud.\nKeep both apps open. Background operation depends on your OS. Verification temporarily needs twice the file size. The current receive allowance is 20 GiB for unfinished transfers.',
-          'AirLink 1.0.0\nدون VIP أو حسابات أو سحابة.\nأبقِ التطبيقين مفتوحين. العمل في الخلفية يعتمد على النظام. يتطلب التحقق مؤقتًا ضعف حجم الملف. الحد الحالي للحجوزات غير المكتملة هو 20 غيغابايت.',
+          'AirLink 1.1.0\nNo VIP. No accounts. No cloud.\nKeep both apps open. Background operation depends on your OS. Verification temporarily needs twice the file size. The current receive allowance is 20 GiB for unfinished transfers.',
+          'AirLink 1.1.0\nدون VIP أو حسابات أو سحابة.\nأبقِ التطبيقين مفتوحين. العمل في الخلفية يعتمد على النظام. يتطلب التحقق مؤقتًا ضعف حجم الملف. الحد الحالي للحجوزات غير المكتملة هو 20 غيغابايت.',
         ),
         style: const TextStyle(color: muted, height: 1.8),
       ),
@@ -1068,11 +1230,10 @@ class _AirLinkHomeState extends State<AirLinkHome> {
                       color: neon,
                       borderRadius: BorderRadius.circular(14),
                     ),
-                    child: const Icon(
-                      Icons.send_rounded,
-                      color: ink,
-                      size: 26,
-                      textDirection: TextDirection.ltr,
+                    clipBehavior: Clip.antiAlias,
+                    child: Image.asset(
+                      'assets/airlink-icon.png',
+                      fit: BoxFit.cover,
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -1094,7 +1255,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
                     message: 'العربية / English',
                     child: TextButton.icon(
                       onPressed: () => unawaited(c.toggleLanguage()),
-                      icon: const Icon(Icons.language, size: 18),
+                      icon: const AirIcon(Icons.language, size: 18),
                       label: Text(c.arabic ? 'English' : 'العربية'),
                     ),
                   ),
@@ -1117,8 +1278,8 @@ class _AirLinkHomeState extends State<AirLinkHome> {
                       destinations: List.generate(
                         5,
                         (i) => NavigationRailDestination(
-                          icon: Icon(icons[i]),
-                          selectedIcon: Icon(icons[i], color: neon),
+                          icon: AirIcon(icons[i]),
+                          selectedIcon: AirIcon(icons[i], color: neon),
                           label: Text(labels[i]),
                         ),
                       ),
@@ -1194,8 +1355,8 @@ class _AirLinkHomeState extends State<AirLinkHome> {
               destinations: List.generate(
                 5,
                 (i) => NavigationDestination(
-                  icon: Icon(icons[i], size: 22),
-                  selectedIcon: Icon(icons[i], color: neon, size: 22),
+                  icon: AirIcon(icons[i], size: 22),
+                  selectedIcon: AirIcon(icons[i], color: neon, size: 22),
                   label: labels[i],
                 ),
               ),

@@ -46,10 +46,13 @@ class AirLinkServer {
   HttpServer? _server;
   int _activeUploads = 0;
   String code = '';
+  String qrSecret = '';
   DateTime _codeExpires = DateTime.now();
+  DateTime get codeExpires => _codeExpires;
   int get port => _server!.port;
   void rotateCode() {
     code = (Random.secure().nextInt(900000) + 100000).toString();
+    qrSecret = randomToken(32);
     _codeExpires = DateTime.now().add(const Duration(minutes: 10));
   }
 
@@ -145,7 +148,9 @@ class AirLinkServer {
   void cancelIncoming() {
     final batch = _incoming;
     if (batch == null || batch.status == IncomingBatchStatus.complete ||
-        batch.status == IncomingBatchStatus.cancelled) return;
+        batch.status == IncomingBatchStatus.cancelled) {
+      return;
+    }
     batch.status = IncomingBatchStatus.cancelled;
     batch.speed = 0;
     _tokens.remove(batch.token);
@@ -157,14 +162,20 @@ class AirLinkServer {
     final current = _incoming;
     final now = DateTime.now();
     if ((newBatch || current?.token != token) && (_activeUploads > 0 ||
-        (current?.files.values.any((f) => f.status == IncomingFileStatus.verifying) ?? false))) return null;
+        (current?.files.values.any((f) => f.status == IncomingFileStatus.verifying) ?? false))) {
+      return null;
+    }
     if (current != null && current.token != token &&
         (current.status == IncomingBatchStatus.paused ||
           (current.status == IncomingBatchStatus.receiving &&
-           now.difference(current.updatedAt) < const Duration(minutes: 2)))) return null;
+           now.difference(current.updatedAt) < const Duration(minutes: 2)))) {
+      return null;
+    }
     if (current != null && current.token == token && !newBatch &&
         current.status != IncomingBatchStatus.cancelled &&
-        !(current.status == IncomingBatchStatus.complete && (current.knownQueue || current.files.length >= 50))) return current;
+        !(current.status == IncomingBatchStatus.complete && (current.knownQueue || current.files.length >= 50))) {
+      return current;
+    }
     final address = r.connectionInfo?.remoteAddress.address ?? 'Unknown peer';
     final batch = _IncomingBatch(token, sender ?? address, address, newBatch);
     for (final offer in offers) {
@@ -258,7 +269,8 @@ class AirLinkServer {
         }
         attempts.add(now);
         final data = await _body(r);
-        if (now.isAfter(_codeExpires) || data['code'] != code) {
+        final viaQr = data['qrToken'] is String && data['qrToken'] == qrSecret;
+        if (now.isAfter(_codeExpires) || (!viaQr && data['code'] != code)) {
           _json(r, {'error': 'Incorrect or expired code'}, 403);
           return;
         }
@@ -317,7 +329,10 @@ class AirLinkServer {
         }
         final t = randomToken();
         _tickets.removeWhere((_, expires) => DateTime.now().isAfter(expires));
-        if (_tickets.length >= 256) { _json(r, {'error': 'Receiver busy'}, 429); return; }
+        if (_tickets.length >= 256) {
+          _json(r, {'error': 'Receiver busy'}, 429);
+          return;
+        }
         _tickets['ticket:$t:/v1/files/${path[2]}'] = DateTime.now().add(
           const Duration(seconds: 30),
         );

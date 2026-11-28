@@ -7,7 +7,10 @@ plugins {
 android {
     namespace = "app.airlink.airlink"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    // Optional local overrides support SDKs already installed on a build PC.
+    // Normal builds retain Flutter's tested NDK version.
+    ndkVersion = providers.gradleProperty("airlinkNdkVersion").orElse(flutter.ndkVersion).get()
+    providers.gradleProperty("airlinkNdkPath").orNull?.let { ndkPath = it }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -5,9 +5,9 @@ Flutter/Dart local file transfer application with a black/neon-green interface, 
 ## Use
 
 1. Open AirLink on devices connected to the same Wi-Fi or a hotspot. Keep the apps open.
-2. Tap Send files to open the in-app AirLink picker. Browse categories, search, select several files, and tap Next. On Android, grant media permissions; use Import files only when a document is not visible. Android lists readable single-APK launcher apps, not split APKs. On other platforms the same picker displays accessible local files and supports explicit system imports. Nearby AirLink devices appear automatically where the OS supports mDNS. Tap a device, compare its certificate fingerprint with the receiver screen, enter its six-digit code, and approve the request on the receiver. Alternatively, paste its full pinned HTTPS link.
-3. Send files, or refresh the peer's file list and download. Selected files are also available through this device's HTTPS browser link.
-4. For a computer with no app installed, open the QR/link in a browser. Compare the self-signed certificate's SHA-256 fingerprint with the host before continuing. Enter the code, then approve on the host. The page supports file/folder uploads and browser downloads.
+2. On the **receiver**, open **Receive** to display its QR. On the **sender**, choose Photos, Videos, Music or Files, then tap **Scan receiver QR & send**. Approve on the receiver. The scanned QR supplies the local addresses, expiring 256-bit pairing secret and exact TLS certificate pin. No manual link or numeric code is required.
+3. Android photo/video/music libraries use real albums and small thumbnails. Select all includes media beyond the loaded page; Deselect all affects the current album only. iOS uses photo/video albums and the file picker for music. The existing Files picker retains categories, search, import and Android single-APK access; Select all applies to its current filter.
+4. For devices without AirLink, expand Browser compatibility. Open the address in a browser, compare the TLS certificate fingerprint, enter the browser code and approve on the host. This optional browser path supports uploads and downloads and is separate from app-to-app QR pairing.
 5. After a long interruption or restart, select/send/download the same file again. Saved valid chunks are reused. Short connection failures retry automatically. This version does not silently restart a queue after the OS kills the app.
 
 Received files are saved under **AirLink Received** in the application's documents directory. The Settings screen shows the exact path. On iOS the documents directory is exposed to Files through file sharing.
@@ -18,8 +18,8 @@ When another AirLink sends files, the receiver opens Activity with the incoming 
 
 ## Implementation
 
-- TLS native server; native clients pin the exact certificate SHA-256. Discovery is untrusted: the public identity probe sends no code/token and requires an explicit visual fingerprint comparison before pairing. Pasting/scanning a full host link supplies the out-of-band pin directly.
-- Cryptographically random six-digit pairing codes expire after 10 minutes; host approval expires after 40 seconds; 5 attempts per source/minute; at most 16 authenticated 12-hour sessions. Disconnect revokes sessions.
+- TLS native server; native clients pin the certificate SHA-256 obtained from the receiver QR before sending pairing credentials. Discovery alone does not establish trust. The bounded/versioned QR parser rejects expired payloads, hostnames and public internet addresses.
+- Cryptographically random 256-bit QR secrets and optional six-digit browser codes expire after 10 minutes; Refresh QR rotates both; host approval expires after 40 seconds; 5 attempts per source/minute; at most 16 authenticated 12-hour sessions. Disconnect revokes sessions.
 - 2 MiB atomic disk chunks, persisted manifests, bounded streaming, retry/backoff, adaptive 1–4 connections, range downloads, SHA-256 validation before publication, same-content deduplication, serialized collision-safe finalization, and folder-relative paths with traversal/reserved-name checks.
 - Hashing/key generation run in Dart isolates. Browser hashing runs in a worker with incremental SHA-256; it never reads a whole file into memory. UI updates are limited to periodic progress/chunk events. File lists use pages of 50 entries.
 - Disk free-space preflight on Android/iOS/Windows/Linux where the plugin supplies it; macOS relies on the receive allowance and actual I/O errors. The default temporary receive allowance is 20 GiB, including a second copy during final verification (approximately 10 GiB maximum unfinished payload). Change the `TransferStore` quota in the controller to adjust this deployment limit. It is unrelated to payment.
@@ -53,10 +53,10 @@ The browser implementation is **assets/gateway.html**, served by a running nativ
 
 Configured targets: Android 7/API 24+, iOS 15+, macOS 12+, Windows 10+ (mDNS plugin requires 1903+), and Linux source. These are source/toolchain requirements, not evidence that every device has been tested.
 
-- Windows release was built and its actual Arabic UI/startup inspected. Automated Flutter phone/desktop/RTL/large-text checks, core protocol tests and browser hash-worker vectors are included. See the delivered verification report for exact results/artifacts.
+- Windows release was built. Automated UI renders were inspected in English and Arabic; native camera and media permission flows still require hardware testing. Automated Flutter phone/desktop/RTL/large-text checks, core protocol tests and browser hash-worker vectors are included. See the delivered verification report for exact results/artifacts.
 - No Android/iOS/macOS/Linux hardware transfer matrix or Wi-Fi throughput/battery/FPS test is claimed. Apple builds cannot be produced on Windows. Android build availability is reported separately.
-- Native mDNS is implemented through `nsd` for Android/iOS/macOS/Windows. Linux uses manual pinned links; browsers cannot browse mDNS directly. Guest Wi-Fi/client isolation, VPN interfaces and firewalls can prevent discovery or transfer. The receiver lists alternative IPv4 addresses. IPv6-only LAN hosting is not implemented in the Flutter UI.
-- The QR is displayed for an external camera to open the browser gateway; an in-app camera scanner is not included.
+- Native mDNS is implemented through nsd for Android/iOS/macOS/Windows. Browsers cannot browse mDNS. Guest Wi-Fi/client isolation, VPN interfaces and firewalls can prevent discovery or transfer. QR includes alternative local IPv4 addresses; the sender tries them automatically. IPv6-only LAN hosting is not implemented in the UI.
+- The in-app scanner supports Android/iOS/macOS. Android bundles its barcode model for offline first use. Windows/Linux can display the receiver QR and serve files to browsers; camera scanning on those desktop targets is not implemented. Desktop media categories use native filtered file selection rather than a device-wide indexed gallery.
 - Folder sending requires the picker to expose readable filesystem paths. Some Android document-tree/content providers cannot do this; choose multiple individual files instead. Empty directories, symbolic links, split-APK extraction and unrestricted iOS filesystem access are not supported. Android media selected inside AirLink may be staged in private cache, requiring additional space; clear the application cache only after transfers have finished.
 - Background services/OS background transfer integrations are not implemented. Outgoing native transfers request a wake lock, but both apps should stay in the foreground; the OS can suspend receiving. No Wi-Fi Direct/hotspot creation is automated.
 - Browser uploads are chunked/resumable/verified. Browser downloads use the browser download manager; AirLink-side whole-file verification, parallel range resume and folder hierarchy preservation for browser downloads require the native app.
@@ -67,6 +67,10 @@ Configured targets: Android 7/API 24+, iOS 15+, macOS 12+, Windows 10+ (mDNS plu
 
 اللغة الافتراضية هي الإنجليزية للجميع، وزر **العربية** ظاهر أعلى الشاشة. عند اختيار العربية يتغير اتجاه الواجهة إلى اليمين لليسار ويصبح الزر **English**. يُحفظ اختيار المستخدم فقط، ولا تُختار العربية تلقائيًا بناءً على لغة الجهاز.
 
-شغّل الجهازين على نفس الشبكة، اختر الملفات، تحقق من بصمة الجهاز ورمز الاقتران، ثم وافق على الطلب في جهاز الاستقبال. يمكن فتح رابط الاستقبال على المتصفح دون تثبيت برنامج إضافي. بعد الانقطاع أعد إرسال نفس الملفات لاستكمال الأجزاء المحفوظة. أبقِ التطبيقين مفتوحين أثناء النقل. لا توجد VIP أو اشتراكات.
+المستقبِل يفتح استقبال ويعرض QR، والمرسِل يحدد الملفات ثم يمسح رمز المستقبِل. لا يلزم لصق رابط أو كتابة رمز بين التطبيقين. يوجد تحديد الكل وإلغاء تحديد الكل داخل قسم الوسائط أو المجلد المفتوح. شغّل الجهازين على نفس الشبكة، ووافق على الطلب في المستقبِل. بعد الانقطاع أعد إرسال نفس الملفات للاستكمال. أبقِ التطبيقين مفتوحين؛ لا توجد VIP أو اشتراكات.
 
 صور الواجهات المرفقة ناتجة عن رسم واجهات Flutter المبرمجة؛ ليست صورًا ملتقطة من هواتف فعلية. اقرأ تقرير التحقق لمعرفة النسخ التي بُنيت فعلًا والقيود المتبقية.
+
+## Version 1.1 UI assets
+
+Application icon widgets are inline SVG paths, independent of icon fonts. The existing paper-plane PNG is packaged in the app header and launchers. The exact original approved attachment is unavailable. Only locally available iOS media is prepared; cloud-only assets are skipped. Media may require private cache space. The rewrite prototype in Rust is not part of this release; the delivered app remains Flutter/Dart by user choice.

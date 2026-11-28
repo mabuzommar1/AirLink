@@ -165,6 +165,12 @@ class AirLinkClient {
     return result['name'] as String;
   }
 
+  Future<String> pairQr(String secret) async {
+    final result = await json('POST', '/v1/pair', {'qrToken': secret}) as Map;
+    token = result['token'] as String;
+    return result['name'] as String;
+  }
+
   Future<List<FileOffer>> files() async =>
       (await json('GET', '/v1/files') as List)
           .map((e) => FileOffer.fromJson(e as Map<String, dynamic>))

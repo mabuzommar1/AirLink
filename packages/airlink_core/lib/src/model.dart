@@ -107,8 +107,8 @@ class TransferCancelled implements Exception {
       'Transfer paused. Partial chunks are saved; retry to resume.';
 }
 
-
 enum IncomingFileStatus { waiting, receiving, verifying, complete, failed }
+
 enum IncomingBatchStatus { receiving, paused, cancelled, complete }
 
 class IncomingFileProgress {
@@ -122,9 +122,15 @@ class IncomingFileProgress {
 }
 
 class IncomingTransfer {
-  IncomingTransfer({required this.sender, required this.address,
-    required this.files, required this.knownQueue, required this.status,
-    required this.bytesPerSecond, required this.updatedAt});
+  IncomingTransfer({
+    required this.sender,
+    required this.address,
+    required this.files,
+    required this.knownQueue,
+    required this.status,
+    required this.bytesPerSecond,
+    required this.updatedAt,
+  });
   final String sender, address;
   final List<IncomingFileProgress> files;
   final bool knownQueue;
@@ -133,12 +139,17 @@ class IncomingTransfer {
   final DateTime updatedAt;
   int get total => files.fold(0, (sum, f) => sum + f.offer.size);
   int get done => files.fold(0, (sum, f) => sum + f.done);
-  int get completed => files.where((f) => f.status == IncomingFileStatus.complete).length;
+  int get completed =>
+      files.where((f) => f.status == IncomingFileStatus.complete).length;
   double get fraction => total == 0
       ? (files.isNotEmpty && completed == files.length ? 1 : 0)
       : (done / total).clamp(0.0, 1.0).toDouble();
-  Duration? get remaining => status != IncomingBatchStatus.receiving ||
-      !knownQueue || bytesPerSecond <= 0 || total <= done ||
-      DateTime.now().difference(updatedAt) > const Duration(seconds: 5)
-      ? null : Duration(seconds: ((total - done) / bytesPerSecond).ceil());
+  Duration? get remaining =>
+      status != IncomingBatchStatus.receiving ||
+          !knownQueue ||
+          bytesPerSecond <= 0 ||
+          total <= done ||
+          DateTime.now().difference(updatedAt) > const Duration(seconds: 5)
+      ? null
+      : Duration(seconds: ((total - done) / bytesPerSecond).ceil());
 }

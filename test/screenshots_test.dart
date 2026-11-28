@@ -19,16 +19,7 @@ void main() {
           );
         await loader.load();
       }
-      final icons = File(
-        'build/unit_test_assets/fonts/MaterialIcons-Regular.otf',
-      );
-      if (await icons.exists()) {
-        final loader = FontLoader('MaterialIcons')
-          ..addFont(
-            Future.value(ByteData.sublistView(await icons.readAsBytes())),
-          );
-        await loader.load();
-      }
+      // Do not load an icon font. AirLink icons must render from SVG alone.
     });
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -52,6 +43,10 @@ void main() {
     await tester.pumpWidget(
       RepaintBoundary(key: key, child: const AirLinkApp(initialize: false)),
     );
+    await tester.runAsync(() => precacheImage(
+      const AssetImage('assets/airlink-icon.png'),
+      tester.element(find.byType(AirLinkHome)),
+    ));
     await capture('AirLink-phone-en');
     await tester.tap(find.byTooltip('العربية / English'));
     await capture('AirLink-phone-ar');

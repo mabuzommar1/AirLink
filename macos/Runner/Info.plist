@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSCameraUsageDescription</key>
+    <string>Scan the receiver QR code to send selected files.</string>
     <key>NSLocalNetworkUsageDescription</key><string>Find nearby AirLink devices and transfer selected files on your local network.</string>
     <key>NSBonjourServices</key><array><string>_airlink._tcp</string></array>
 	<key>CFBundleDevelopmentRegion</key>

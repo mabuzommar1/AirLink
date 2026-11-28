@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'air_icon.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,10 +16,37 @@ class PickerFile {
     if (category != null) return category!;
     final ext = p.extension(name).toLowerCase();
     if (['.apk', '.apks', '.xapk'].contains(ext)) return 'apps';
-    if (['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.bmp'].contains(ext)) return 'photos';
-    if (['.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v'].contains(ext)) return 'videos';
-    if (['.mp3', '.wav', '.aac', '.ogg', '.flac', '.m4a'].contains(ext)) return 'music';
-    if (['.pdf', '.doc', '.docx', '.txt', '.xls', '.xlsx', '.ppt', '.pptx', '.csv', '.rtf'].contains(ext)) return 'documents';
+    if ([
+      '.jpg',
+      '.jpeg',
+      '.png',
+      '.gif',
+      '.webp',
+      '.heic',
+      '.bmp',
+    ].contains(ext)) {
+      return 'photos';
+    }
+    if (['.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v'].contains(ext)) {
+      return 'videos';
+    }
+    if (['.mp3', '.wav', '.aac', '.ogg', '.flac', '.m4a'].contains(ext)) {
+      return 'music';
+    }
+    if ([
+      '.pdf',
+      '.doc',
+      '.docx',
+      '.txt',
+      '.xls',
+      '.xlsx',
+      '.ppt',
+      '.pptx',
+      '.csv',
+      '.rtf',
+    ].contains(ext)) {
+      return 'documents';
+    }
     return 'other';
   }
 }
@@ -46,6 +74,7 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
     super.initState();
     load(request: true);
   }
+
   @override
   void dispose() {
     search.dispose();
@@ -54,7 +83,10 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
 
   Future<void> load({bool request = false}) async {
     if (preparing) return;
-    setState(() { loading = true; error = null; });
+    setState(() {
+      loading = true;
+      error = null;
+    });
     try {
       if (Platform.isAndroid) {
         if (request) await channel.invokeMethod<void>('requestAccess');
@@ -62,8 +94,13 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
         final next = <String, PickerFile>{};
         for (final row in rows) {
           final map = Map<Object?, Object?>.from(row as Map);
-          final item = PickerFile('', map['name'] as String, map['size'] as int,
-              id: map['id'] as String, category: map['category'] as String?);
+          final item = PickerFile(
+            '',
+            map['name'] as String,
+            map['size'] as int,
+            id: map['id'] as String,
+            category: map['category'] as String?,
+          );
           next[item.key] = item;
         }
         if (!mounted) return;
@@ -85,7 +122,11 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
           if (!await dir.exists()) continue;
           await for (final file in dir.list(followLinks: false)) {
             if (file is File) {
-              final item = PickerFile(file.path, p.basename(file.path), await file.length());
+              final item = PickerFile(
+                file.path,
+                p.basename(file.path),
+                await file.length(),
+              );
               next[item.key] = item;
               if (next.length >= 10000) break;
             }
@@ -94,7 +135,14 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
         if (mounted) setState(() => items.addAll(next));
       }
     } catch (_) {
-      if (mounted) setState(() => error = tr('Could not load files. Try again or import from device.', 'تعذر تحميل الملفات. أعد المحاولة أو استورد من الجهاز.'));
+      if (mounted) {
+        setState(
+          () => error = tr(
+            'Could not load files. Try again or import from device.',
+            'تعذر تحميل الملفات. أعد المحاولة أو استورد من الجهاز.',
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -118,7 +166,9 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
         }
       });
     } catch (_) {
-      if (mounted) setState(() => error = tr('Import failed.', 'فشل الاستيراد.'));
+      if (mounted) {
+        setState(() => error = tr('Import failed.', 'فشل الاستيراد.'));
+      }
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -126,13 +176,20 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
 
   Future<void> finish() async {
     if (chosen.isEmpty || preparing) return;
-    setState(() { preparing = true; error = null; });
+    setState(() {
+      preparing = true;
+      error = null;
+    });
     try {
       final selected = chosen.values.toList();
-      final ids = selected.where((f) => f.id != null).map((f) => f.id!).toList();
+      final ids = selected
+          .where((f) => f.id != null)
+          .map((f) => f.id!)
+          .toList();
       final staged = <String, String>{};
       if (ids.isNotEmpty) {
-        final rows = await channel.invokeListMethod<dynamic>('prepare', ids) ?? [];
+        final rows =
+            await channel.invokeListMethod<dynamic>('prepare', ids) ?? [];
         for (final row in rows) {
           final map = Map<Object?, Object?>.from(row as Map);
           staged[map['id'] as String] = map['path'] as String;
@@ -146,17 +203,33 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
       }).toList();
       if (mounted) Navigator.pop(context, result);
     } catch (_) {
-      if (mounted) setState(() => error = tr('Unable to read selected files. Check access and storage.', 'تعذر قراءة الملفات المحددة. تحقق من الصلاحيات والمساحة.'));
+      if (mounted) {
+        setState(
+          () => error = tr(
+            'Unable to read selected files. Check access and storage.',
+            'تعذر قراءة الملفات المحددة. تحقق من الصلاحيات والمساحة.',
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => preparing = false);
     }
   }
 
-  String bytes(int n) => n >= 1073741824 ? '${(n / 1073741824).toStringAsFixed(1)} GB' : n >= 1048576 ? '${(n / 1048576).toStringAsFixed(1)} MB' : n >= 1024 ? '${(n / 1024).toStringAsFixed(1)} KB' : '$n B';
+  String bytes(int n) => n >= 1073741824
+      ? '${(n / 1073741824).toStringAsFixed(1)} GB'
+      : n >= 1048576
+      ? '${(n / 1048576).toStringAsFixed(1)} MB'
+      : n >= 1024
+      ? '${(n / 1024).toStringAsFixed(1)} KB'
+      : '$n B';
   IconData icon(String kind) => switch (kind) {
-    'apps' => Icons.apps_rounded, 'photos' => Icons.image_outlined,
-    'videos' => Icons.movie_outlined, 'music' => Icons.headphones_rounded,
-    'documents' => Icons.description_outlined, _ => Icons.insert_drive_file_outlined,
+    'apps' => Icons.apps_rounded,
+    'photos' => Icons.image_outlined,
+    'videos' => Icons.movie_outlined,
+    'music' => Icons.headphones_rounded,
+    'documents' => Icons.description_outlined,
+    _ => Icons.insert_drive_file_outlined,
   };
   @override
   Widget build(BuildContext context) {
@@ -170,58 +243,189 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
       ('other', tr('Other', 'أخرى'), Icons.more_horiz),
     ];
     final q = search.text.toLowerCase().trim();
-    final visible = items.values.where((f) => (tab == 'all' || f.kind == tab) && f.name.toLowerCase().contains(q)).toList();
+    final visible = items.values
+        .where(
+          (f) =>
+              (tab == 'all' || f.kind == tab) &&
+              f.name.toLowerCase().contains(q),
+        )
+        .toList();
     final total = chosen.values.fold<int>(0, (n, f) => n + f.size);
     return PopScope(
       canPop: !preparing,
       child: Scaffold(
-        appBar: AppBar(title: Text(tr('Select files', 'اختيار الملفات')), actions: [
-          IconButton(tooltip: tr('Refresh / access', 'تحديث / الصلاحيات'), onPressed: loading || preparing ? null : () => load(request: true), icon: const Icon(Icons.refresh)),
-        ]),
+        appBar: AppBar(
+          leading: IconButton(
+            onPressed: preparing ? null : () => Navigator.pop(context),
+            icon: const AirIcon(Icons.close),
+          ),
+          title: Text(tr('Select files', 'اختيار الملفات')),
+          actions: [
+            IconButton(
+              tooltip: tr('Refresh / access', 'تحديث / الصلاحيات'),
+              onPressed: loading || preparing
+                  ? null
+                  : () => load(request: true),
+              icon: const AirIcon(Icons.refresh),
+            ),
+          ],
+        ),
         body: SafeArea(
-          child: Column(children: [
-            Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 12), child: TextField(
-              controller: search, onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: tr('Search files', 'بحث عن الملفات')),
-            )),
-            SizedBox(height: 54, child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
-              for (final (key, label, symbol) in categories)
-                Padding(padding: const EdgeInsetsDirectional.only(end: 8), child: ChoiceChip(
-                  label: Text(label), avatar: Icon(symbol, size: 17), selected: tab == key,
-                  onSelected: preparing ? null : (_) => setState(() => tab = key),
-                )),
-            ])),
-            Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Row(children: [
-              Expanded(child: Text('${visible.length} ${tr('files', 'ملف')}')),
-              TextButton.icon(onPressed: loading || preparing ? null : importFiles, icon: const Icon(Icons.add), label: Text(tr('Import files', 'استيراد ملفات'))),
-            ])),
-            if (loading || preparing) const LinearProgressIndicator(),
-            if (error != null) Padding(padding: const EdgeInsets.all(12), child: Text(error!, style: const TextStyle(color: Colors.orange))),
-            Expanded(child: visible.isEmpty ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(
-              loading ? tr('Loading files…', 'جارٍ تحميل الملفات…') : tr('No files here. Allow access or import from your device.', 'لا توجد ملفات هنا. امنح الصلاحية أو استورد من جهازك.'),
-              textAlign: TextAlign.center,
-            ))) : ListView.builder(
-              padding: const EdgeInsets.symmetric(horizontal: 16), itemCount: visible.length,
-              itemBuilder: (_, i) {
-                final f = visible[i], checked = chosen.containsKey(visible[i].key);
-                return Card(color: panel, margin: const EdgeInsets.only(bottom: 8), child: CheckboxListTile(
-                  checkboxShape: const CircleBorder(), secondary: Icon(icon(f.kind), color: green),
-                  title: Text(f.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(bytes(f.size)), value: checked,
-                  onChanged: preparing ? null : (v) => setState(() {
-                    if (v == true) { chosen[f.key] = f; } else { chosen.remove(f.key); }
-                  }),
-                ));
-              },
-            )),
-            Padding(padding: const EdgeInsets.all(16), child: Row(children: [
-              Expanded(child: Text('${chosen.length} ${tr('selected', 'محدد')} · ${bytes(total)}')),
-              FilledButton.icon(
-                onPressed: loading || preparing || chosen.isEmpty ? null : finish,
-                icon: const Icon(Icons.arrow_forward), label: Text(preparing ? tr('Preparing…', 'جارٍ التجهيز…') : tr('Next', 'التالي')),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: TextField(
+                  controller: search,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    prefixIcon: const AirIcon(Icons.search),
+                    hintText: tr('Search files', 'بحث عن الملفات'),
+                  ),
+                ),
               ),
-            ])),
-          ]),
+              SizedBox(
+                height: 54,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: [
+                    for (final (key, label, symbol) in categories)
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(end: 8),
+                        child: ChoiceChip(
+                          label: Text(label),
+                          avatar: AirIcon(symbol, size: 17),
+                          selected: tab == key,
+                          onSelected: preparing
+                              ? null
+                              : (_) => setState(() => tab = key),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    TextButton(
+                      onPressed: loading || preparing || visible.isEmpty
+                          ? null
+                          : () => setState(() {
+                              final all = visible.every(
+                                (f) => chosen.containsKey(f.key),
+                              );
+                              for (final file in visible) {
+                                if (all) {
+                                  chosen.remove(file.key);
+                                } else {
+                                  chosen[file.key] = file;
+                                }
+                              }
+                            }),
+                      child: Text(
+                        visible.isNotEmpty &&
+                                visible.every((f) => chosen.containsKey(f.key))
+                            ? tr('Deselect all', 'إلغاء تحديد الكل')
+                            : tr('Select all', 'تحديد الكل'),
+                      ),
+                    ),
+                    Text('${visible.length} ${tr('files', 'ملف')}'),
+                    TextButton.icon(
+                      onPressed: loading || preparing ? null : importFiles,
+                      icon: const AirIcon(Icons.add),
+                      label: Text(tr('Import files', 'استيراد ملفات')),
+                    ),
+                  ],
+                ),
+              ),
+              if (loading || preparing) const LinearProgressIndicator(),
+              if (error != null)
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                    error!,
+                    style: const TextStyle(color: Colors.orange),
+                  ),
+                ),
+              Expanded(
+                child: visible.isEmpty
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                            loading
+                                ? tr('Loading files…', 'جارٍ تحميل الملفات…')
+                                : tr(
+                                    'No files here. Allow access or import from your device.',
+                                    'لا توجد ملفات هنا. امنح الصلاحية أو استورد من جهازك.',
+                                  ),
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      )
+                    : ListView.builder(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        itemCount: visible.length,
+                        itemBuilder: (_, i) {
+                          final f = visible[i],
+                              checked = chosen.containsKey(visible[i].key);
+                          return Card(
+                            color: panel,
+                            margin: const EdgeInsets.only(bottom: 8),
+                            child: CheckboxListTile(
+                              checkboxShape: const CircleBorder(),
+                              secondary: AirIcon(icon(f.kind), color: green),
+                              title: Text(
+                                f.name,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Text(bytes(f.size)),
+                              value: checked,
+                              onChanged: preparing
+                                  ? null
+                                  : (v) => setState(() {
+                                      if (v == true) {
+                                        chosen[f.key] = f;
+                                      } else {
+                                        chosen.remove(f.key);
+                                      }
+                                    }),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${chosen.length} ${tr('selected', 'محدد')} · ${bytes(total)}',
+                      ),
+                    ),
+                    FilledButton.icon(
+                      onPressed: loading || preparing || chosen.isEmpty
+                          ? null
+                          : finish,
+                      icon: const AirIcon(Icons.arrow_forward),
+                      label: Text(
+                        preparing
+                            ? tr('Preparing…', 'جارٍ التجهيز…')
+                            : tr('Next', 'التالي'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

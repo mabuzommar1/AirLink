@@ -1,9 +1,9 @@
 name: airlink
 description: Private local file transfers without accounts or cloud.
 publish_to: none
-version: 1.0.0+1
+version: 1.1.0+2
 environment:
-  sdk: '>=3.8.0 <4.0.0'
+  sdk: '>=3.12.0 <4.0.0'
 dependencies:
   flutter:
     sdk: flutter
@@ -18,6 +18,9 @@ dependencies:
   qr_flutter: ^4.1.0
   wakelock_plus: ^1.4.0
   disk_space_2: ^1.0.13
+  mobile_scanner: ^7.5.0
+  photo_manager: ^3.12.0
+  flutter_svg: ^2.5.1
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -26,3 +29,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/gateway.html
+    - assets/airlink-icon.png

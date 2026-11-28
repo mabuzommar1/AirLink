@@ -1,0 +1,54 @@
+name: Verify and build AirLink Android
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install the verified Flutter SDK
+        env:
+          FLUTTER_VERSION: 3.47.9
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, urllib.request
+          base = 'https://storage.googleapis.com/flutter_infra_release/flutter/'
+          manifest = json.load(urllib.request.urlopen(base + 'releases/releases_linux.json'))
+          release = next(r for r in manifest['releases'] if r['version'] == os.environ['FLUTTER_VERSION'] and r['channel'] == 'stable' and r.get('dart_sdk_arch', 'x64') == 'x64')
+          archive = pathlib.Path(os.environ['RUNNER_TEMP']) / 'flutter-sdk.tar.xz'
+          urllib.request.urlretrieve(base + release['archive'], archive)
+          digest = hashlib.file_digest(archive.open('rb'), 'sha256').hexdigest()
+          if digest != release['sha256']:
+              raise SystemExit('Flutter SDK checksum mismatch')
+          PY
+          tar -xf "$RUNNER_TEMP/flutter-sdk.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+      - name: Install Android build components
+        run: sdkmanager "ndk;28.2.13676358" "cmake;3.22.1" "platforms;android-36" "build-tools;36.0.0"
+      - name: Resolve locked packages
+        run: flutter pub get --enforce-lockfile
+      - name: Analyze and test
+        run: |
+          flutter analyze --no-pub
+          flutter test --no-pub
+          cd packages/airlink_core
+          dart pub get --enforce-lockfile
+          dart test
+      - name: Build release APKs
+        run: flutter build apk --release --no-pub --split-per-abi
+      - name: Upload test-signed APKs
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: AirLink-1.1-Android-test-signed
+          path: build/app/outputs/flutter-apk/*-release.apk
+          if-no-files-found: error
+          retention-days: 14
