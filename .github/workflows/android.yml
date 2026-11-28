@@ -13,18 +13,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install the verified Flutter SDK
         env:
           FLUTTER_VERSION: 3.47.9
         run: |
           python3 - <<'PY'
           import hashlib, json, os, pathlib, urllib.request
-          base = 'https://storage.googleapis.com/flutter_infra_release/flutter/'
-          manifest = json.load(urllib.request.urlopen(base + 'releases/releases_linux.json'))
+          base = 'https://storage.googleapis.com/flutter_infra_release/releases/'
+          manifest = json.load(urllib.request.urlopen(base + 'releases_linux.json'))
           release = next(r for r in manifest['releases'] if r['version'] == os.environ['FLUTTER_VERSION'] and r['channel'] == 'stable' and r.get('dart_sdk_arch', 'x64') == 'x64')
           archive = pathlib.Path(os.environ['RUNNER_TEMP']) / 'flutter-sdk.tar.xz'
-          urllib.request.urlretrieve(base + release['archive'], archive)
+          urllib.request.urlretrieve(manifest['base_url'].rstrip('/') + '/' + release['archive'], archive)
           digest = hashlib.file_digest(archive.open('rb'), 'sha256').hexdigest()
           if digest != release['sha256']:
               raise SystemExit('Flutter SDK checksum mismatch')
@@ -46,7 +48,7 @@ jobs:
       - name: Build release APKs
         run: flutter build apk --release --no-pub --split-per-abi
       - name: Upload test-signed APKs
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: AirLink-1.1-Android-test-signed
           path: build/app/outputs/flutter-apk/*-release.apk
