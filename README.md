@@ -1,6 +1,6 @@
 # AirLink
 
-Flutter/Dart local file transfer application with a black/neon-green interface, paper-plane mark, English by default, and an explicit **العربية** button at the top. Arabic switches the entire layout to RTL. A language explicitly chosen by the user is remembered. No accounts, subscriptions, VIP tier, analytics, cloud relay, or internet dependency at runtime.
+Flutter/Dart local file transfer application with a black/neon-green interface, paper-plane mark, English by default, and an explicit **العربية** button at the top. Arabic switches the entire layout to RTL. A language explicitly chosen by the user is remembered. File transfers stay on the local network without accounts, a VIP tier or a cloud relay. Android 1.2 adds a home-page AdMob banner and optional Firebase usage/error reporting and update announcements; these optional services need internet.
 
 ## Use
 

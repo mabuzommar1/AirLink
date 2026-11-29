@@ -43,10 +43,12 @@ void main() {
     await tester.pumpWidget(
       RepaintBoundary(key: key, child: const AirLinkApp(initialize: false)),
     );
-    await tester.runAsync(() => precacheImage(
-      const AssetImage('assets/airlink-icon.png'),
-      tester.element(find.byType(AirLinkHome)),
-    ));
+    await tester.runAsync(
+      () => precacheImage(
+        const AssetImage('assets/airlink-icon.png'),
+        tester.element(find.byType(AirLinkHome)),
+      ),
+    );
     await capture('AirLink-phone-en');
     await tester.tap(find.byTooltip('العربية / English'));
     await capture('AirLink-phone-ar');

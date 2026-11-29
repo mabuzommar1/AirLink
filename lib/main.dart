@@ -12,6 +12,8 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'controller.dart';
 import 'airlink_picker.dart';
+import 'app_services.dart';
+import 'ads.dart';
 
 const neon = Color(0xFFB2FF40),
     ink = Color(0xFF080B08),
@@ -19,6 +21,19 @@ const neon = Color(0xFFB2FF40),
     muted = Color(0xFFA4AF9D);
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+    unawaited(
+      AppServices.instance.recordError(
+        details.exception,
+        details.stack ?? StackTrace.current,
+      ),
+    );
+  };
+  WidgetsBinding.instance.platformDispatcher.onError = (error, stack) {
+    unawaited(AppServices.instance.recordError(error, stack));
+    return false;
+  };
   runApp(const AirLinkApp());
 }
 
@@ -35,6 +50,7 @@ class _AirLinkAppState extends State<AirLinkApp> {
   void initState() {
     super.initState();
     if (widget.initialize) unawaited(c.initialize());
+    if (widget.initialize) unawaited(AppServices.instance.initialize());
   }
 
   @override
@@ -45,7 +61,7 @@ class _AirLinkAppState extends State<AirLinkApp> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: c,
+    listenable: Listenable.merge([c, AppServices.instance, AdConsent.instance]),
     builder: (_, _) => MaterialApp(
       title: 'AirLink',
       debugShowCheckedModeBanner: false,
@@ -214,6 +230,16 @@ class _AirLinkHomeState extends State<AirLinkHome> {
       }
       c.busy = false;
       await c.addMediaFiles(files);
+      unawaited(
+        AppServices.instance.event('media_selected', {
+          'file_count': files.length,
+          'source': type == RequestType.image
+              ? 'photos'
+              : type == RequestType.video
+              ? 'videos'
+              : 'music',
+        }),
+      );
       if (mounted) setState(() => selectedPage = 0);
       if (unavailable > 0 && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -643,10 +669,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               TextButton(
-                onPressed: () {
-                  c.server!.rotateCode();
-                  c.notifyListeners();
-                },
+                onPressed: c.refreshQr,
                 child: Text(
                   tr(
                     'Refresh QR · valid for 10 minutes',
@@ -1118,9 +1141,103 @@ class _AirLinkHomeState extends State<AirLinkHome> {
       ),
     ],
   );
+  Widget serviceSettings() {
+    final service = AppServices.instance;
+    Future<void> update(Future<void> Function() action) async {
+      try {
+        await action();
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                tr(
+                  'Could not update this preference. Check notification permission and try again.',
+                  'تعذّر تغيير هذا الخيار. تحقق من صلاحية الإشعارات وحاول مجددًا.',
+                ),
+              ),
+            ),
+          );
+        }
+      }
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 22),
+      child: card(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              tr('Diagnostics & updates', 'الإحصائيات والتحديثات'),
+              style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              service.ready
+                  ? tr('Optional services ready', 'الخدمات الاختيارية جاهزة')
+                  : tr(
+                      'Cloud services unavailable. Local transfers still work.',
+                      'الخدمات السحابية غير متاحة. نقل الملفات المحلي يعمل.',
+                    ),
+            ),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                tr(
+                  'Usage statistics & error reports',
+                  'إحصائيات الاستخدام وتقارير الأعطال',
+                ),
+              ),
+              subtitle: Text(
+                tr(
+                  'Optional. File names, contents, device addresses and pairing credentials are not sent.',
+                  'اختياري. لا نرسل أسماء الملفات أو محتواها أو عناوين الأجهزة أو بيانات الاقتران.',
+                ),
+              ),
+              value: service.diagnostics,
+              onChanged: !service.ready || service.changing
+                  ? null
+                  : (value) => update(() => service.setDiagnostics(value)),
+            ),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: Text(tr('Update notifications', 'إشعارات التحديثات')),
+              subtitle: Text(
+                tr(
+                  'Notify me when a new version is available. Requires internet and Google Play services; never installs automatically.',
+                  'أعلمني عند توفر إصدار جديد. يحتاج إنترنت وخدمات Google Play؛ لا يثبت تحديثات تلقائيًا.',
+                ),
+              ),
+              value: service.updates,
+              onChanged: !service.ready || service.changing
+                  ? null
+                  : (value) => update(() => service.setUpdates(value)),
+            ),
+            if (service.updates && !service.notificationsAllowed)
+              Text(
+                tr(
+                  'Notifications are blocked in your device settings.',
+                  'الإشعارات محظورة من إعدادات الجهاز.',
+                ),
+              ),
+            if (AdConsent.instance.privacyRequired)
+              TextButton(
+                onPressed: () => update(AdConsent.instance.showPrivacy),
+                child: Text(
+                  tr('Ad privacy choices', 'خيارات خصوصية الإعلانات'),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget settings() => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
+      if (AppServices.instance.supported) serviceSettings(),
       heading(
         tr('Simply yours.', 'ببساطة، لك.'),
         tr(
@@ -1183,8 +1300,8 @@ class _AirLinkHomeState extends State<AirLinkHome> {
       const SizedBox(height: 22),
       Text(
         tr(
-          'AirLink 1.1.0\nNo VIP. No accounts. No cloud.\nKeep both apps open. Background operation depends on your OS. Verification temporarily needs twice the file size. The current receive allowance is 20 GiB for unfinished transfers.',
-          'AirLink 1.1.0\nدون VIP أو حسابات أو سحابة.\nأبقِ التطبيقين مفتوحين. العمل في الخلفية يعتمد على النظام. يتطلب التحقق مؤقتًا ضعف حجم الملف. الحد الحالي للحجوزات غير المكتملة هو 20 غيغابايت.',
+          'AirLink 1.2.0\nNo VIP. No accounts. Files transfer locally. Ads and optional diagnostics/updates use internet.\nKeep both apps open. Background operation depends on your OS. Verification temporarily needs twice the file size. The current receive allowance is 20 GiB for unfinished transfers.',
+          'AirLink 1.2.0\nدون VIP أو حسابات. نقل الملفات محلي؛ الإعلانات والإحصائيات والتحديثات الاختيارية تستخدم الإنترنت.\nأبقِ التطبيقين مفتوحين. العمل في الخلفية يعتمد على النظام. يتطلب التحقق مؤقتًا ضعف حجم الملف. الحد الحالي للحجوزات غير المكتملة هو 20 غيغابايت.',
         ),
         style: const TextStyle(color: muted, height: 1.8),
       ),
@@ -1305,6 +1422,8 @@ class _AirLinkHomeState extends State<AirLinkHome> {
                                 activity,
                                 settings,
                               ][c.tab](),
+                              if (c.tab == 0 && !c.busy && !c.starting)
+                                const HomeBanner(),
                               if (c.message.isNotEmpty) ...[
                                 const SizedBox(height: 24),
                                 Semantics(

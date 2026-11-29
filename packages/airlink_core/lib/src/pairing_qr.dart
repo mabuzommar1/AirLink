@@ -76,7 +76,7 @@ class PairingQr {
           result.addresses.length > 16 ||
           !RegExp(r'^[a-f0-9]{64}$').hasMatch(result.fingerprint) ||
           !RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(result.secret) ||
-          result.addresses.any((value) => !_localAddress(value))) {
+          result.addresses.any((value) => !isLocalAddress(value))) {
         throw const FormatException('Invalid AirLink receiver QR');
       }
       return result;
@@ -87,7 +87,7 @@ class PairingQr {
     }
   }
 
-  static bool _localAddress(String value) {
+  static bool isLocalAddress(String value) {
     final ip = InternetAddress.tryParse(value);
     if (ip == null || ip.type != InternetAddressType.IPv4) return false;
     final b = ip.rawAddress;

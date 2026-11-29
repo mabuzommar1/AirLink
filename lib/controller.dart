@@ -10,6 +10,7 @@ import 'package:nsd/nsd.dart' as nsd;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+import 'app_services.dart';
 
 class AirLinkController extends ChangeNotifier {
   AirLinkServer? server;
@@ -140,7 +141,19 @@ class AirLinkController extends ChangeNotifier {
       server!.rotateCode();
     }
     tab = value;
+    const screens = ['home', 'send', 'receive', 'activity', 'settings'];
+    if (value >= 0 && value < screens.length) {
+      unawaited(
+        AppServices.instance.event('screen_view', {
+          'screen_name': screens[value],
+          'language': arabic ? 'ar' : 'en',
+        }),
+      );
+    }
     notifyListeners();
+    if (value == 2 && server != null) {
+      unawaited(refreshQr(rotate: false));
+    }
   }
 
   String get link => server == null || addresses.isEmpty
@@ -149,12 +162,38 @@ class AirLinkController extends ChangeNotifier {
   String get pairingQr => server == null
       ? ''
       : PairingQr(
-          addresses: addresses,
+          addresses: addresses.where(PairingQr.isLocalAddress).toList(),
           port: server!.port,
           fingerprint: server!.identity.fingerprint,
           secret: server!.qrSecret,
           expires: server!.codeExpires,
         ).encode();
+
+  Future<void> refreshQr({bool rotate = true}) async {
+    final receiver = server;
+    if (receiver == null) return;
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+      );
+      addresses = interfaces
+          .expand((i) => i.addresses)
+          .where((a) => !a.isLoopback && PairingQr.isLocalAddress(a.address))
+          .map((a) => a.address)
+          .toSet()
+          .toList();
+      if (!identical(receiver, server)) return;
+      if (addresses.isEmpty) {
+        addresses = ['127.0.0.1'];
+      }
+      if (rotate || DateTime.now().isAfter(receiver.codeExpires)) {
+        receiver.rotateCode();
+      }
+      notifyListeners();
+    } catch (e) {
+      status(describeError(e));
+    }
+  }
 
   Future<void> connectQr(String payload) async {
     final qr = PairingQr.parse(payload);
@@ -320,7 +359,7 @@ class AirLinkController extends ChangeNotifier {
       );
       addresses = interfaces
           .expand((i) => i.addresses)
-          .where((a) => !a.isLoopback && !a.address.startsWith('169.254.'))
+          .where((a) => !a.isLoopback && PairingQr.isLocalAddress(a.address))
           .map((a) => a.address)
           .toList();
       if (addresses.isEmpty) addresses = ['127.0.0.1'];
@@ -464,6 +503,7 @@ class AirLinkController extends ChangeNotifier {
       client = next;
       next = null;
       peerName = name;
+      unawaited(AppServices.instance.event('pairing_completed'));
       remoteFiles = catalog;
       status(tr('Connected to $name', 'متصل بـ $name'));
     } catch (e) {
@@ -488,6 +528,15 @@ class AirLinkController extends ChangeNotifier {
   Future<void> transfer({FileOffer? download}) async {
     if (client == null || busy || store == null) return;
     busy = true;
+    unawaited(
+      AppServices.instance.event('transfer_started', {
+        'direction': download == null ? 'upload' : 'download',
+        'file_count': download == null ? selected.length : 1,
+        'byte_bucket': AppServices.sizeBucket(
+          download?.size ?? selected.fold<int>(0, (n, f) => n + f.offer.size),
+        ),
+      }),
+    );
     progress = null;
     tab = 3;
     notifyListeners();
@@ -564,6 +613,7 @@ class AirLinkController extends ChangeNotifier {
   }
 
   void pause() {
+    unawaited(AppServices.instance.event('transfer_paused'));
     client?.paused = true;
     status(
       tr('Pausing after current chunks…', 'جارٍ التوقف بعد الأجزاء الحالية…'),
@@ -571,6 +621,12 @@ class AirLinkController extends ChangeNotifier {
   }
 
   Future<void> record(String name, String direction, String path) async {
+    unawaited(
+      AppServices.instance.event('transfer_completed', {
+        'direction': direction == 'sent' ? 'upload' : 'download',
+        'file_count': 1,
+      }),
+    );
     history.insert(0, {
       'name': name,
       'direction': direction,

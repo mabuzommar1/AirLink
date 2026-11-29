@@ -23,9 +23,11 @@ class MainActivity : FlutterActivity() {
     private val entries = LinkedHashMap<String, Entry>()
     private val io = Executors.newSingleThreadExecutor()
     private var permissionReply: MethodChannel.Result? = null
+    private var firebaseBridge: FirebaseBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        firebaseBridge = FirebaseBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.airlink.airlink/picker")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -67,6 +69,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        firebaseBridge?.onPermissionResult(requestCode, grantResults)
         if (requestCode == 991) {
             permissionReply?.success(null)
             permissionReply = null
@@ -163,6 +166,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        firebaseBridge?.dispose()
         permissionReply?.error("PICKER", "Activity closed", null)
         permissionReply = null
         io.shutdown()
