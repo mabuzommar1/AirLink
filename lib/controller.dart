@@ -196,7 +196,7 @@ class AirLinkController extends ChangeNotifier {
   }
 
   Future<void> connectQr(String payload) async {
-    final qr = PairingQr.parse(payload);
+    final qr = PairingQr.parse(payload, checkExpiry: false);
     Object? failure;
     for (final address in qr.addresses) {
       try {

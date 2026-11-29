@@ -58,7 +58,7 @@ class _ScanReceiverPageState extends State<ScanReceiverPage> {
               final raw = capture.barcodes.firstOrNull?.rawValue;
               if (raw == null) return;
               try {
-                PairingQr.parse(raw);
+                PairingQr.parse(raw, checkExpiry: false);
               } catch (_) {
                 setState(
                   () => error = tr(

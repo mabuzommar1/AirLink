@@ -38,7 +38,14 @@ class PairingQr {
     },
   ).toString();
 
-  factory PairingQr.parse(String raw, {DateTime? now}) {
+  // During live pairing the receiver enforces expiry with its own clock. Devices
+  // on an offline LAN may have different wall clocks; callers can defer this
+  // check to the receiver without changing pin, secret or address validation.
+  factory PairingQr.parse(
+    String raw, {
+    DateTime? now,
+    bool checkExpiry = true,
+  }) {
     if (raw.length > 4096) throw const FormatException('Invalid AirLink QR');
     try {
       final uri = Uri.parse(raw);
@@ -66,10 +73,11 @@ class PairingQr {
         expires: DateTime.fromMillisecondsSinceEpoch(data['expires'] as int),
       );
       final clock = now ?? DateTime.now();
-      if (result.expires.isBefore(clock)) {
+      if (checkExpiry && result.expires.isBefore(clock)) {
         throw const FormatException('Receiver QR expired. Generate a new QR.');
       }
-      if (result.expires.isAfter(clock.add(const Duration(minutes: 15))) ||
+      if ((checkExpiry &&
+              result.expires.isAfter(clock.add(const Duration(minutes: 15)))) ||
           result.port < 1 ||
           result.port > 65535 ||
           result.addresses.isEmpty ||

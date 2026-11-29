@@ -43,6 +43,39 @@ void main() {
     },
   );
   test(
+    'live pairing tolerates device clock skew but still validates pin, secret and local addresses',
+    () {
+      final original = payload();
+      for (final skew in [
+        const Duration(minutes: 23),
+        const Duration(minutes: -23),
+      ]) {
+        final phoneClock = clock.add(skew);
+        expect(
+          () => PairingQr.parse(original.encode(), now: phoneClock),
+          throwsFormatException,
+        );
+        final parsed = PairingQr.parse(
+          original.encode(),
+          now: phoneClock,
+          checkExpiry: false,
+        );
+        expect(parsed.secret, original.secret);
+        expect(parsed.fingerprint, original.fingerprint);
+      }
+      for (final raw in [
+        payload(addresses: ['100.76.80.112']).encode(),
+        payload(secret: '').encode(),
+        'https://example.com',
+      ]) {
+        expect(
+          () => PairingQr.parse(raw, checkExpiry: false),
+          throwsFormatException,
+        );
+      }
+    },
+  );
+  test(
     'QR token pairs over pinned TLS and rotation revokes the previous QR',
     () async {
       final root = await Directory.systemTemp.createTemp('airlink-qr-test-');
