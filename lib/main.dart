@@ -1300,8 +1300,8 @@ class _AirLinkHomeState extends State<AirLinkHome> {
       const SizedBox(height: 22),
       Text(
         tr(
-          'AirLink 1.2.0\nNo VIP. No accounts. Files transfer locally. Ads and optional diagnostics/updates use internet.\nKeep both apps open. Background operation depends on your OS. Verification temporarily needs twice the file size. The current receive allowance is 20 GiB for unfinished transfers.',
-          'AirLink 1.2.0\nدون VIP أو حسابات. نقل الملفات محلي؛ الإعلانات والإحصائيات والتحديثات الاختيارية تستخدم الإنترنت.\nأبقِ التطبيقين مفتوحين. العمل في الخلفية يعتمد على النظام. يتطلب التحقق مؤقتًا ضعف حجم الملف. الحد الحالي للحجوزات غير المكتملة هو 20 غيغابايت.',
+          'AirLink 1.2.1\nNo VIP. No accounts. Files transfer locally. Ads and optional diagnostics/updates use internet.\nKeep both apps open. Background operation depends on your OS. Verification temporarily needs twice the file size. The current receive allowance is 20 GiB for unfinished transfers.',
+          'AirLink 1.2.1\nدون VIP أو حسابات. نقل الملفات محلي؛ الإعلانات والإحصائيات والتحديثات الاختيارية تستخدم الإنترنت.\nأبقِ التطبيقين مفتوحين. العمل في الخلفية يعتمد على النظام. يتطلب التحقق مؤقتًا ضعف حجم الملف. الحد الحالي للحجوزات غير المكتملة هو 20 غيغابايت.',
         ),
         style: const TextStyle(color: muted, height: 1.8),
       ),
