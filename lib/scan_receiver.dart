@@ -17,6 +17,8 @@ class _ScanReceiverPageState extends State<ScanReceiverPage> {
   final camera = MobileScannerController(
     formats: const [BarcodeFormat.qrCode],
     detectionSpeed: DetectionSpeed.noDuplicates,
+    cameraResolution: const Size(1920, 1080),
+    autoZoom: true,
   );
   bool finished = false;
   String error = '';

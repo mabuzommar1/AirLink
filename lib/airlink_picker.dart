@@ -52,8 +52,13 @@ class PickerFile {
 }
 
 class AirLinkPicker extends StatefulWidget {
-  const AirLinkPicker({super.key, required this.arabic});
+  const AirLinkPicker({
+    super.key,
+    required this.arabic,
+    this.initialCategory = 'all',
+  });
   final bool arabic;
+  final String initialCategory;
   @override
   State<AirLinkPicker> createState() => _AirLinkPickerState();
 }
@@ -64,6 +69,7 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
   final items = <String, PickerFile>{};
   final chosen = <String, PickerFile>{};
   final search = TextEditingController();
+  final appIcons = <String, Future<Uint8List?>>{};
   String tab = 'all';
   bool loading = true, preparing = false;
   String? error;
@@ -72,7 +78,8 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
   @override
   void initState() {
     super.initState();
-    load(request: true);
+    tab = widget.initialCategory;
+    load(request: tab != 'apps');
   }
 
   @override
@@ -223,6 +230,36 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
       : n >= 1024
       ? '${(n / 1024).toStringAsFixed(1)} KB'
       : '$n B';
+  Widget fileIcon(PickerFile file) {
+    final fallback = AirIcon(icon(file.kind), color: green);
+    if (!(file.id?.startsWith('app:') ?? false)) return fallback;
+    var future = appIcons[file.id!];
+    if (future == null) {
+      if (appIcons.length >= 256) appIcons.remove(appIcons.keys.first);
+      future = channel
+          .invokeMethod<Uint8List>('icon', file.id)
+          .catchError((_) => null);
+      appIcons[file.id!] = future;
+    }
+    return SizedBox(
+      width: 44,
+      height: 44,
+      child: FutureBuilder<Uint8List?>(
+        future: future,
+        builder: (context, snapshot) {
+          final bytes = snapshot.data;
+          if (bytes == null || bytes.isEmpty) return fallback;
+          return Image.memory(
+            bytes,
+            fit: BoxFit.contain,
+            cacheWidth: 96,
+            errorBuilder: (_, _, _) => fallback,
+          );
+        },
+      ),
+    );
+  }
+
   IconData icon(String kind) => switch (kind) {
     'apps' => Icons.apps_rounded,
     'photos' => Icons.image_outlined,
@@ -259,7 +296,11 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
             onPressed: preparing ? null : () => Navigator.pop(context),
             icon: const AirIcon(Icons.close),
           ),
-          title: Text(tr('Select files', 'اختيار الملفات')),
+          title: Text(
+            tab == 'apps'
+                ? tr('Select apps', 'اختيار التطبيقات')
+                : tr('Select files', 'اختيار الملفات'),
+          ),
           actions: [
             IconButton(
               tooltip: tr('Refresh / access', 'تحديث / الصلاحيات'),
@@ -379,7 +420,7 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
                             margin: const EdgeInsets.only(bottom: 8),
                             child: CheckboxListTile(
                               checkboxShape: const CircleBorder(),
-                              secondary: AirIcon(icon(f.kind), color: green),
+                              secondary: fileIcon(f),
                               title: Text(
                                 f.name,
                                 maxLines: 2,
@@ -401,6 +442,20 @@ class _AirLinkPickerState extends State<AirLinkPicker> {
                         },
                       ),
               ),
+              if (tab == 'apps')
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: Text(
+                    tr(
+                      'Share APK files. Installed Android apps stored in multiple parts are not listed.',
+                      'إرسال ملفات APK. تطبيقات Android المثبتة على عدة أجزاء لا تظهر في القائمة.',
+                    ),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: Row(

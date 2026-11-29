@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -12,13 +14,14 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.IOException
+import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private data class Entry(
         val id: String, val name: String, val size: Long, val category: String?,
-        val uri: Uri? = null, val file: File? = null
+        val uri: Uri? = null, val file: File? = null, val packageName: String? = null
     )
     private val entries = LinkedHashMap<String, Entry>()
     private val io = Executors.newSingleThreadExecutor()
@@ -33,6 +36,7 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "requestAccess" -> requestAccess(result)
                     "list" -> background(result) { listEntries() }
+                    "icon" -> background(result) { appIcon(call.arguments as? String) }
                     "prepare" -> {
                         val ids = call.arguments as? List<*>
                         if (ids == null || ids.any { it !is String } || ids.size > 10000) {
@@ -122,14 +126,30 @@ class MainActivity : FlutterActivity() {
         val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         for (info in packageManager.queryIntentActivities(launch, 0)) {
             val app = info.activityInfo.applicationInfo
-            if (app.packageName == packageName || !app.splitSourceDirs.isNullOrEmpty()) continue
+            if (!app.splitSourceDirs.isNullOrEmpty()) continue
             val file = File(app.sourceDir)
             if (!file.canRead() || file.length() <= 0) continue
             val id = "app:${app.packageName}"
             entries[id] = Entry(id, app.loadLabel(packageManager).toString() + ".apk",
-                file.length(), "apps", file = file)
+                file.length(), "apps", file = file, packageName = app.packageName)
         }
         return entries.values.map { mapOf("id" to it.id, "name" to it.name, "size" to it.size, "category" to it.category) }
+    }
+
+    private fun appIcon(id: String?): ByteArray {
+        val appPackage = id?.let { entries[it]?.packageName } ?: return byteArrayOf()
+        val drawable = packageManager.getApplicationIcon(appPackage)
+        val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+        return try {
+            drawable.setBounds(0, 0, 96, 96)
+            drawable.draw(Canvas(bitmap))
+            ByteArrayOutputStream().use { output ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+                output.toByteArray()
+            }
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun prepare(ids: List<String>): List<Map<String, String>> {

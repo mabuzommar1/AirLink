@@ -9,7 +9,7 @@ import 'package:airlink_core/airlink_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
-import 'package:qr_flutter/qr_flutter.dart';
+import 'receiver_qr.dart';
 import 'controller.dart';
 import 'airlink_picker.dart';
 import 'app_services.dart';
@@ -377,9 +377,12 @@ class _AirLinkHomeState extends State<AirLinkHome> {
       ),
     ),
   );
-  Future<void> chooseFiles() async {
+  Future<void> chooseFiles({String category = 'all'}) async {
     final files = await Navigator.of(context).push<List<PickerFile>>(
-      MaterialPageRoute(builder: (_) => AirLinkPicker(arabic: c.arabic)),
+      MaterialPageRoute(
+        builder: (_) =>
+            AirLinkPicker(arabic: c.arabic, initialCategory: category),
+      ),
     );
     if (files != null && files.isNotEmpty && mounted) {
       await c.pick(pathsOverride: files.map((f) => (f.path, f.name)).toList());
@@ -535,6 +538,13 @@ class _AirLinkHomeState extends State<AirLinkHome> {
             label: Text(tr('Music', 'الأغاني')),
           ),
           OutlinedButton.icon(
+            onPressed: c.busy || !c.ready
+                ? null
+                : () => chooseFiles(category: 'apps'),
+            icon: const AirIcon(Icons.apps_rounded),
+            label: Text(tr('Apps', 'التطبيقات')),
+          ),
+          OutlinedButton.icon(
             onPressed: c.busy || !c.ready ? null : () => chooseFiles(),
             icon: const AirIcon(Icons.insert_drive_file_outlined),
             label: Text(tr('Files', 'الملفات')),
@@ -651,18 +661,7 @@ class _AirLinkHomeState extends State<AirLinkHome> {
             children: [
               badge(Icons.lock_outline, tr('TLS ENCRYPTED', 'اتصال مشفّر')),
               const SizedBox(height: 24),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: QrImageView(
-                  data: c.pairingQr,
-                  size: 230,
-                  backgroundColor: Colors.white,
-                ),
-              ),
+              ReceiverQr(data: c.pairingQr),
               const SizedBox(height: 18),
               Text(
                 tr('The sender scans this code', 'المرسِل يمسح هذا الرمز'),
@@ -1300,8 +1299,8 @@ class _AirLinkHomeState extends State<AirLinkHome> {
       const SizedBox(height: 22),
       Text(
         tr(
-          'AirLink 1.2.1\nNo VIP. No accounts. Files transfer locally. Ads and optional diagnostics/updates use internet.\nKeep both apps open. Background operation depends on your OS. Verification temporarily needs twice the file size. The current receive allowance is 20 GiB for unfinished transfers.',
-          'AirLink 1.2.1\nدون VIP أو حسابات. نقل الملفات محلي؛ الإعلانات والإحصائيات والتحديثات الاختيارية تستخدم الإنترنت.\nأبقِ التطبيقين مفتوحين. العمل في الخلفية يعتمد على النظام. يتطلب التحقق مؤقتًا ضعف حجم الملف. الحد الحالي للحجوزات غير المكتملة هو 20 غيغابايت.',
+          'AirLink 1.2.2\nNo VIP. No accounts. Files transfer locally. Ads and optional diagnostics/updates use internet.\nKeep both apps open. Background operation depends on your OS. Verification temporarily needs twice the file size. The current receive allowance is 20 GiB for unfinished transfers.',
+          'AirLink 1.2.2\nدون VIP أو حسابات. نقل الملفات محلي؛ الإعلانات والإحصائيات والتحديثات الاختيارية تستخدم الإنترنت.\nأبقِ التطبيقين مفتوحين. العمل في الخلفية يعتمد على النظام. يتطلب التحقق مؤقتًا ضعف حجم الملف. الحد الحالي للحجوزات غير المكتملة هو 20 غيغابايت.',
         ),
         style: const TextStyle(color: muted, height: 1.8),
       ),
